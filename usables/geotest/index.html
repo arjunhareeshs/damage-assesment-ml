@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoTest Alignment</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{
+  --bg:#f6f7f9; --panel:#ffffff; --ink:#1b1f24; --muted:#5f6b7a; --line:#e1e5ea;
+  --accent:#2563eb; --ok:#15803d; --bad:#b91c1c; --warn:#b45309; --run:#2563eb;
+  --orig:#ef4444; --ali:#22c55e; --code:#f1f3f6;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#0f1216; --panel:#161a20; --ink:#e6e9ee; --muted:#9aa4b2; --line:#272d36;
+    --accent:#60a5fa; --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; --run:#60a5fa; --code:#1e232b; }
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+  font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.app{display:grid;grid-template-columns:420px 1fr;height:100vh}
+aside{background:var(--panel);border-right:1px solid var(--line);overflow-y:auto;padding:16px}
+h1{font-size:18px;margin:0 0 2px} .sub{color:var(--muted);margin:0 0 14px}
+fieldset{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 12px}
+legend{font-weight:600;padding:0 4px}
+label{display:block;font-size:12px;color:var(--muted);margin:8px 0 3px}
+input[type=file],textarea,input[type=number]{width:100%;font:inherit;color:inherit}
+textarea,input[type=number]{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px}
+textarea{height:52px;resize:vertical;font-family:ui-monospace,monospace;font-size:12px}
+.or{text-align:center;color:var(--muted);font-size:12px;margin:6px 0 0}
+button{font:inherit;border:1px solid var(--line);background:var(--bg);color:var(--ink);
+  border-radius:6px;padding:6px 10px;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;width:100%;padding:9px}
+button:disabled{opacity:.5;cursor:default}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:8px;display:none}
+.bar>div{height:100%;width:0;background:var(--accent);transition:width .2s}
+.msg{font-size:12px;color:var(--muted);margin-top:6px;min-height:1em}
+.verdict{border-radius:8px;padding:10px 12px;margin:0 0 12px;font-weight:600;display:none}
+.verdict.pass{background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)}
+.verdict.fail{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
+.verdict.warn{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn)}
+ol.steps{list-style:none;margin:0;padding:0}
+.step{border:1px solid var(--line);border-radius:8px;margin-bottom:8px;overflow:hidden}
+.step-h{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;cursor:pointer}
+.dot{flex:none;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;
+  font-size:11px;font-weight:700;color:#fff;background:var(--muted);margin-top:1px}
+.step[data-s=running] .dot{background:var(--run);animation:pulse 1s infinite}
+.step[data-s=done] .dot{background:var(--ok)}
+.step[data-s=failed] .dot{background:var(--bad)}
+.step[data-s=skipped] .dot{background:var(--line);color:var(--muted)}
+@keyframes pulse{50%{opacity:.4}}
+.step-t{flex:1;min-width:0}
+.step-n{font-weight:600}.step-sum{font-size:12px;color:var(--muted);word-wrap:break-word}
+.step[data-s=failed] .step-sum{color:var(--bad)}
+.secs{font-size:11px;color:var(--muted);flex:none}
+.step-b{display:none;padding:0 10px 10px 38px;font-size:12px}
+.step.open .step-b{display:block}
+.learn{background:var(--code);border-left:3px solid var(--accent);padding:8px;border-radius:4px;margin-bottom:8px}
+.learn b{display:block;margin-bottom:2px}
+pre{background:var(--code);padding:8px;border-radius:4px;overflow:auto;max-height:260px;margin:0;font-size:11px}
+main{position:relative}
+#map{position:absolute;inset:0;background:var(--bg)}
+.ctl{position:absolute;z-index:500;top:10px;right:10px;background:var(--panel);border:1px solid var(--line);
+  border-radius:8px;padding:10px;width:250px;max-height:calc(100% - 20px);overflow-y:auto;
+  box-shadow:0 2px 10px rgba(0,0,0,.15)}
+.ctl h3{margin:0 0 6px;font-size:13px}
+.ctl .row{display:flex;align-items:center;gap:6px;margin:4px 0;font-size:13px}
+.sw{width:14px;height:4px;border-radius:2px;display:inline-block}
+.ctl input[type=range]{width:100%}
+.samples{max-height:220px;overflow-y:auto;border-top:1px solid var(--line);margin-top:8px;padding-top:6px}
+.samples button{display:block;width:100%;text-align:left;margin:3px 0;font-size:12px;padding:4px 6px}
+.hint{font-size:11px;color:var(--muted)}
+.picked{font-size:12px;margin:6px 0 0;padding:0;list-style:none;color:var(--muted)}
+.picked li{display:flex;justify-content:space-between;gap:8px;border-bottom:1px dashed var(--line);padding:2px 0}
+.picked .tip{color:var(--warn);border:0;display:block}
+.tlabel{background:var(--panel);color:var(--ink);border:1px solid var(--accent);font-size:11px;padding:1px 4px}
+.imgpin{background:var(--accent);color:#fff;border-radius:12px;padding:3px 8px;font-size:12px;font-weight:600;
+  white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.3);transform:translate(-50%,-130%);display:inline-block}
+.zoomtag{position:absolute;z-index:500;left:10px;bottom:24px;background:var(--panel);border:1px solid var(--line);
+  border-radius:6px;padding:4px 8px;font-size:12px}
+.leaflet-container{font:inherit}
+@media (max-width:860px){.app{grid-template-columns:1fr;grid-template-rows:auto 70vh;height:auto}
+  main{height:70vh} aside{border-right:0;border-bottom:1px solid var(--line)} .ctl{width:200px}}
+</style>
+</head>
+<body>
+<div class="app">
+<aside>
+  <h1>GeoTest: footprint ↔ imagery alignment</h1>
+  <p class="sub">Give imagery and footprints. Each processing step is shown with what it found; click a step to learn what it does.</p>
+
+  <form id="f">
+    <fieldset>
+      <legend>1 · Imagery</legend>
+      <label>Upload GeoTIFF tiles (one or many)</label>
+      <input type="file" name="images" id="fImg" multiple accept=".tif,.tiff,.vrt,.jp2,.img">
+      <ul class="picked" id="pImg"></ul>
+      <div class="or">— or paths on this machine (file or folder, one per line) —</div>
+      <textarea name="image_paths" placeholder="data/data/imagery/noaa_imagery"></textarea>
+    </fieldset>
+    <fieldset>
+      <legend>2 · Footprints <span class="hint">(optional — leave empty to just see the imagery)</span></legend>
+      <label>Upload GeoPackage / GeoJSON / GeoParquet / zipped Shapefile</label>
+      <input type="file" name="footprints" id="fFp" accept=".gpkg,.geojson,.json,.parquet,.geoparquet,.zip,.fgb">
+      <ul class="picked" id="pFp"></ul>
+      <div class="or">— or a path —</div>
+      <textarea name="footprint_path" placeholder="/path/to/buildings.gpkg"></textarea>
+    </fieldset>
+    <fieldset>
+      <legend>Settings</legend>
+      <label>Largest shift allowed (m) — bigger offsets are refused, not "fixed"</label>
+      <input type="number" name="max_shift_m" value="6" min="1" max="30" step="0.5">
+    </fieldset>
+    <button class="primary" id="go" type="submit">Run alignment check</button>
+    <div class="bar" id="bar"><div></div></div>
+    <div class="msg" id="msg"></div>
+  </form>
+
+  <div class="verdict" id="verdict"></div>
+  <ol class="steps" id="steps"></ol>
+</aside>
+
+<main>
+  <div id="map"></div>
+  <div class="ctl" id="ctl" hidden>
+    <h3>Layers</h3>
+    <label class="row"><input type="checkbox" id="lImg" checked> Imagery mosaic</label>
+    <input type="range" id="op" min="0" max="100" value="100" title="Imagery opacity">
+    <label class="row"><input type="checkbox" id="lOrig" checked><span class="sw" style="background:var(--orig)"></span> Original footprints</label>
+    <label class="row"><input type="checkbox" id="lAli" checked><span class="sw" style="background:var(--ali)"></span> Aligned footprints</label>
+    <label class="row"><input type="checkbox" id="lCov" checked> Coverage outlines</label>
+    <label class="row"><input type="checkbox" id="lBase"> Street basemap</label>
+    <label class="row"><input type="checkbox" id="lTiles" checked> Tile outlines + names</label>
+    <div class="row" style="margin-top:8px;gap:4px;flex-wrap:wrap">
+      <button id="bImg">Go to imagery</button>
+      <button id="bFp">Go to footprints</button>
+      <button id="bFit">Both</button>
+      <button id="bNext">Next building ›</button>
+    </div>
+    <p class="hint">Roof edges should sit on green lines. Zoom ≥ 18 to judge; press <b>A</b> to flip aligned/original.</p>
+    <div class="samples" id="samples"></div>
+  </div>
+  <div class="zoomtag" id="ztag">zoom –</div>
+</main>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const map = L.map('map', {maxZoom: 22, zoomControl: true}).setView([20, 0], 2);
+const base = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+  {maxZoom: 22, maxNativeZoom: 19, attribution: '© OpenStreetMap'});
+let imgLayer, origLayer, aliLayer, covLayer, tileLayer, job, samples = [], sIdx = -1, stepDefs = [];
+const openSteps = new Set();
+
+map.on('zoomend', () => $('#ztag').textContent = 'zoom ' + map.getZoom() +
+  (map.getZoom() < 17 ? ' · zoom in to see roofs' : ''));
+map.fire('zoomend');
+
+fetch('/api/steps').then(r => r.json()).then(d => { stepDefs = d; renderSteps(d.map(s => ({...s, status:'pending'}))); });
+
+function esc(s){return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+function renderSteps(steps){
+  $('#steps').innerHTML = steps.map((s, i) => `
+    <li class="step ${openSteps.has(s.key)?'open':''}" data-s="${s.status}" data-k="${s.key}">
+      <div class="step-h">
+        <span class="dot">${s.status==='done'?'✓':s.status==='failed'?'!':i+1}</span>
+        <div class="step-t"><div class="step-n">${esc(s.name)}</div>
+          <div class="step-sum">${esc(s.summary || s.status)}</div></div>
+        <span class="secs">${s.seconds!=null ? s.seconds+'s' : ''}</span>
+      </div>
+      <div class="step-b">
+        <div class="learn"><b>What this step does</b>${esc(s.learn)}</div>
+        ${s.details && Object.keys(s.details).length ? '<pre>'+esc(JSON.stringify(s.details, null, 2))+'</pre>' : ''}
+      </div>
+    </li>`).join('');
+  document.querySelectorAll('.step-h').forEach(h => h.onclick = () => {
+    const li = h.parentElement, k = li.dataset.k;
+    li.classList.toggle('open'); li.classList.contains('open') ? openSteps.add(k) : openSteps.delete(k);
+  });
+}
+
+const mb = n => n > 1e9 ? (n/1e9).toFixed(2)+' GB' : (n/1e6).toFixed(1)+' MB';
+function listPicked(input, ul){
+  const fs = [...input.files], tot = fs.reduce((a, f) => a + f.size, 0);
+  ul.innerHTML = fs.map(f => `<li><span>${esc(f.name)}</span><span>${mb(f.size)}</span></li>`).join('') +
+    (fs.length > 1 ? `<li><b>${fs.length} files</b><b>${mb(tot)}</b></li>` : '') +
+    (tot > 5e8 ? `<li class="tip">Large upload: the browser copies ${mb(tot)} to the server first. For files already on this machine, typing the path is instant.</li>` : '');
+}
+$('#fImg').onchange = () => listPicked($('#fImg'), $('#pImg'));
+$('#fFp').onchange = () => listPicked($('#fFp'), $('#pFp'));
+
+$('#f').onsubmit = e => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  for (const [k, v] of [...fd.entries()]) if (v instanceof File && !v.name) fd.delete(k);
+  clearMap(); $('#verdict').style.display = 'none';
+  $('#go').disabled = true; $('#bar').style.display = 'block'; $('#msg').textContent = 'Sending…';
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/run');
+  xhr.upload.onprogress = ev => { if (ev.lengthComputable) {
+    const p = 100 * ev.loaded / ev.total; $('#bar>div').style.width = p + '%';
+    $('#msg').textContent = p < 100 ? `Uploading ${mb(ev.loaded)} / ${mb(ev.total)} (${p.toFixed(0)} %)`
+      : 'Upload complete — server is saving the files…'; } };
+  xhr.onload = () => {
+    $('#bar').style.display = 'none';
+    if (xhr.status !== 200) { $('#go').disabled = false;
+      let m = xhr.responseText; try { m = JSON.parse(m).detail; } catch {}
+      $('#msg').textContent = 'Error: ' + m; return; }
+    $('#msg').textContent = 'Processing… (big footprint files take ~1 min to scan)';
+    poll(JSON.parse(xhr.responseText).id);
+  };
+  xhr.onerror = () => { $('#go').disabled = false; $('#msg').textContent = 'Network error'; };
+  xhr.send(fd);
+};
+
+async function poll(id){
+  const j = await (await fetch('/api/job/' + id)).json();
+  renderSteps(j.steps);
+  if (j.state === 'running') return setTimeout(() => poll(id), 700);
+  $('#go').disabled = false;
+  $('#msg').textContent = j.state === 'failed' ? 'Failed: ' + j.error : 'Finished. Work id ' + id;
+  job = j; show(j);
+}
+
+function clearMap(){
+  [imgLayer, origLayer, aliLayer, covLayer, tileLayer].forEach(l => l && map.removeLayer(l));
+  imgLayer = origLayer = aliLayer = covLayer = tileLayer = null; $('#ctl').hidden = true;
+}
+
+function bboxRect(b){ return [[b[1], b[0]], [b[3], b[2]]]; }
+
+async function show(j){
+  const r = j.result || {};
+  const v = $('#verdict');
+  if (r.overlap === false) { v.className = 'verdict fail'; v.textContent =
+      `Footprints and imagery do not overlap (${r.distance_km?.toLocaleString()} km apart). Both extents are shown on the map.`; }
+  else if (r.verdict) { v.className = 'verdict ' + (r.verdict.startsWith('PASS') ? 'pass' :
+      /^(CHECK|IMAGERY)/.test(r.verdict) ? 'warn' : 'fail'); v.textContent = r.verdict; }
+  else if (j.state === 'failed') { v.className = 'verdict fail'; v.textContent = j.error; }
+  else return;
+  v.style.display = 'block';
+
+  covLayer = L.layerGroup().addTo(map);
+  if (r.coverage) L.geoJSON(r.coverage, {style:{color:css('--accent'), weight:2, fill:false}})
+      .bindTooltip('Imagery: real pixels').addTo(covLayer);
+  if (r.footprint_bounds) L.rectangle(bboxRect(r.footprint_bounds),
+      {color:css('--warn'), weight:2, dashArray:'6 4', fill:false}).bindTooltip('Footprint extent').addTo(covLayer);
+  imgLayer = L.tileLayer(`/tiles/${j.id}/{z}/{x}/{y}.png`, {maxZoom:22, tileSize:256}).addTo(map);
+  // Each input file's own extent and name, plus a pin visible at any zoom.
+  tileLayer = L.layerGroup().addTo(map);
+  (r.image_files || []).forEach(f => L.rectangle(bboxRect(f.bounds),
+      {color:css('--accent'), weight:1, dashArray:'2 3', fill:false})
+      .bindTooltip(f.name, {permanent:true, direction:'center', className:'tlabel'}).addTo(tileLayer));
+  if (r.image_bounds) {
+    const c = L.latLngBounds(bboxRect(r.image_bounds)).getCenter(), n = (r.image_files || []).length;
+    L.marker(c, {icon: L.divIcon({className:'', html:`<span class="imgpin">Imagery · ${n} file${n===1?'':'s'}</span>`})})
+      .on('click', () => map.fitBounds(bboxRect(r.image_bounds))).addTo(tileLayer);
+  }
+  const lbl = () => { const show = map.getZoom() >= 14;
+    tileLayer && tileLayer.eachLayer(l => l.getTooltip && l.getTooltip() && (show ? l.openTooltip() : l.closeTooltip())); };
+  map.off('zoomend', window._lbl); window._lbl = lbl; map.on('zoomend', lbl);
+  $('#ctl').hidden = false; $('#bFp').disabled = !r.footprint_bounds;
+
+  if (r.overlap === false) {
+    const a = L.latLngBounds(bboxRect(r.image_bounds)), b = L.latLngBounds(bboxRect(r.footprint_bounds));
+    L.polyline([a.getCenter(), b.getCenter()], {color:css('--bad'), dashArray:'4 6'})
+      .bindTooltip(`${r.distance_km} km`, {permanent:true}).addTo(covLayer);
+    map.fitBounds(a.extend(b), {padding:[40,40]}); lbl(); return;
+  }
+  if (!r.samples) { map.fitBounds(bboxRect(r.image_bounds)); setTimeout(lbl, 400); return; }
+
+  const style = c => f => ({color:c, weight:1.6, fill:false, opacity:.95});
+  const pop = f => `Building ${f.properties.i}<br>source: ${esc(f.properties.source)}<br>`+
+    `shift ${f.properties.shift_m} m (E ${f.properties.dx_m}, N ${f.properties.dy_m})`;
+  const [o, a] = await Promise.all(['original','aligned'].map(n => fetch(`/api/job/${j.id}/${n}.geojson`).then(x => x.json())));
+  origLayer = L.geoJSON(o, {style: style(css('--orig')), onEachFeature:(f,l)=>l.bindPopup(pop(f))}).addTo(map);
+  origLayer.setStyle({dashArray:'3 3'});
+  aliLayer = L.geoJSON(a, {style: style(css('--ali')), onEachFeature:(f,l)=>l.bindPopup(pop(f))}).addTo(map);
+  syncLayers();
+
+  samples = r.samples; sIdx = -1;
+  $('#samples').innerHTML = '<div class="hint">Jump to a building (largest shifts first, then random):</div>' +
+    samples.map((s, i) => `<button data-i="${i}">#${s.i} · ${s.shift_m} m · ${esc(s.source)}</button>`).join('');
+  $('#samples').querySelectorAll('button').forEach(b => b.onclick = () => goSample(+b.dataset.i));
+  // Visible level: frame the overlap, then go straight to the most-shifted building.
+  map.fitBounds(bboxRect(r.overlap_bounds || r.image_bounds));
+  setTimeout(() => goSample(0), 900);
+}
+
+function goSample(i){
+  if (!samples.length) return;
+  sIdx = (i + samples.length) % samples.length;
+  const s = samples[sIdx];
+  map.setView([s.lat, s.lon], 20);
+  document.querySelectorAll('#samples button').forEach((b, k) => b.style.borderColor = k === sIdx ? css('--accent') : '');
+}
+
+function syncLayers(){
+  const t = (on, l) => l && (on ? l.addTo(map) : map.removeLayer(l));
+  t($('#lBase').checked, base); if ($('#lBase').checked) base.bringToBack();
+  t($('#lImg').checked, imgLayer); t($('#lCov').checked, covLayer); t($('#lTiles').checked, tileLayer);
+  t($('#lOrig').checked, origLayer); t($('#lAli').checked, aliLayer);
+  imgLayer && imgLayer.setOpacity($('#op').value / 100);
+}
+['#lImg','#lOrig','#lAli','#lCov','#lBase','#lTiles'].forEach(s => $(s).onchange = syncLayers);
+$('#op').oninput = syncLayers;
+$('#bImg').onclick = () => job?.result?.image_bounds && map.fitBounds(bboxRect(job.result.image_bounds));
+$('#bFp').onclick = () => job?.result?.footprint_bounds && map.fitBounds(bboxRect(job.result.footprint_bounds));
+$('#bFit').onclick = () => { const r = job?.result; if (!r?.image_bounds) return;
+  const b = L.latLngBounds(bboxRect(r.image_bounds)); if (r.footprint_bounds) b.extend(L.latLngBounds(bboxRect(r.footprint_bounds)));
+  map.fitBounds(b, {padding:[30,30]}); };
+$('#bNext').onclick = () => goSample(sIdx + 1);
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input,textarea')) return;
+  if (e.key === 'a' || e.key === 'A') { const on = $('#lAli').checked; $('#lAli').checked = !on; $('#lOrig').checked = on; syncLayers(); }
+  if (e.key === 'n' || e.key === 'N') goSample(sIdx + 1);
+});
+</script>
+</body>
+</html>
