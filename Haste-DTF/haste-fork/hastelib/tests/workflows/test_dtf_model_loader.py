@@ -234,9 +234,7 @@ class TestMaskModeSelfTest(unittest.TestCase):
 class _Echo(torch.nn.Module):
     """Logits equal each mask's area; records the mask chunks it was given.
 
-    Module level on purpose: test_embed_buildings.py replaces torch.nn.Module
-    with a plain class during collection, so a subclass defined inside a test
-    body would not be a real module.
+    Defined at module level like the other probes in this file.
     """
 
     use_gated_head = False

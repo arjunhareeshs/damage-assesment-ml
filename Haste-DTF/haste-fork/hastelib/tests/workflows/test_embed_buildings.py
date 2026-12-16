@@ -5,7 +5,8 @@
 
 The embedding model itself needs torch/torchgeo + a GPU-ish runtime, which are
 only present in the training docker image — not in the unit-test env. So we
-stub ``torch``/``torchgeo`` in ``sys.modules`` just enough to import the module
+stub whichever of ``torch``/``torchgeo`` is missing in ``sys.modules`` (never
+an installed one) just enough to import the module
 (the model classes are defined at import time) and then exercise the parts that
 matter for correctness without ever running a model:
 
@@ -22,27 +23,36 @@ import sys
 import types
 import unittest
 
-# ── Stub torch / torchgeo so the module imports without the real deps ──────
-for _name in ("torch", "torch.nn", "torch.nn.functional"):
-    if _name not in sys.modules:
+# ── Stub what the unit-test env lacks so the module imports ────────────────
+# Only stub torch when it genuinely cannot be imported. Replacing
+# ``torch.nn.Module`` / ``torch.Tensor`` on an installed torch (as this file
+# once did) leaks into every other test module for the whole session: any
+# ``nn.Module`` subclass defined after collection is then a plain class.
+try:
+    import torch  # noqa: F401
+except ImportError:
+    for _name in ("torch", "torch.nn", "torch.nn.functional"):
         sys.modules[_name] = types.ModuleType(_name)
-# torch.Tensor / torch.no_grad used at class-definition time
-sys.modules["torch"].Tensor = type("Tensor", (), {})
-sys.modules["torch"].no_grad = lambda: (lambda fn: fn)
-sys.modules["torch"].nn = sys.modules["torch.nn"]
-sys.modules["torch.nn"].Module = type("Module", (), {})
-sys.modules["torch.nn"].functional = sys.modules["torch.nn.functional"]
-# torch.hub.{set_dir,load} are referenced at class-definition time inside
-# _DinoV2PatchTokensWrapper; stub them out so they don't get called here.
-sys.modules["torch.hub"] = types.ModuleType("torch.hub")
-sys.modules["torch.hub"].set_dir = lambda *_a, **_kw: None
-sys.modules["torch.hub"].load = lambda *_a, **_kw: None
-sys.modules["torch"].hub = sys.modules["torch.hub"]
-for _pkg in ("torchgeo", "torchgeo.models", "torchgeo.datasets"):
-    if _pkg not in sys.modules:
+    # torch.Tensor / torch.no_grad used at class-definition time
+    sys.modules["torch"].Tensor = type("Tensor", (), {})
+    sys.modules["torch"].no_grad = lambda: (lambda fn: fn)
+    sys.modules["torch"].nn = sys.modules["torch.nn"]
+    sys.modules["torch.nn"].Module = type("Module", (), {})
+    sys.modules["torch.nn"].functional = sys.modules["torch.nn.functional"]
+    sys.modules["torch.hub"] = types.ModuleType("torch.hub")
+    sys.modules["torch.hub"].set_dir = lambda *_a, **_kw: None
+    sys.modules["torch.hub"].load = lambda *_a, **_kw: None
+    sys.modules["torch"].hub = sys.modules["torch.hub"]
+# torchgeo is a training-image dependency; the model classes are only defined
+# here, never instantiated.
+try:
+    import torchgeo.datasets  # noqa: F401
+    import torchgeo.models  # noqa: F401
+except ImportError:
+    for _pkg in ("torchgeo", "torchgeo.models", "torchgeo.datasets"):
         sys.modules[_pkg] = types.ModuleType(_pkg)
-sys.modules["torchgeo.models"].RCF = type("RCF", (), {})
-sys.modules["torchgeo.datasets"].NonGeoDataset = type("NonGeoDataset", (), {})
+    sys.modules["torchgeo.models"].RCF = type("RCF", (), {})
+    sys.modules["torchgeo.datasets"].NonGeoDataset = type("NonGeoDataset", (), {})
 
 import geopandas as gpd  # noqa: E402
 import numpy as np  # noqa: E402
