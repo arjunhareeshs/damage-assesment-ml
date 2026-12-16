@@ -353,6 +353,7 @@ class TestSection8Specification(unittest.TestCase):
         with patch.object(aoi_proc, "AzureQueueHandler"), \
              patch.object(aoi_proc, "UnifiedRunner"), \
              patch.object(assessment_store, "get_assessment") as mock_get, \
+             patch.object(assessment_store, "missing_schema_tables", return_value=[]), \
              patch.object(aoi_proc, "imagery_for_aoi") as mock_img, \
              patch("hastegeo.core.processors.aoi_assessment.postgis_query.count_buildings_in_aoi") as mock_bldg, \
              patch.object(assessment_store, "update_assessment_status") as mock_status:

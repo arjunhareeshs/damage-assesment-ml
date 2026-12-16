@@ -28,6 +28,51 @@ from .postgis_connect import get_connection
 logger = logging.getLogger(__name__)
 
 
+REQUIRED_TABLES = (
+    "hg_buildings",
+    "hg_imagery",
+    "hg_assessments",
+    "hg_batches",
+    "hg_processing_units",
+    "hg_unit_buildings",
+    "hg_prediction_evidence",
+    "hg_damage_assessments",
+    "hg_damage_results",
+)
+
+
+def missing_schema_tables(conn=None) -> List[str]:
+    """Names of the pipeline tables ``db/schema.sql`` defines that this
+    database lacks (empty when the schema is complete).
+
+    The schema is only auto-applied to a brand-new postgis volume, so a
+    database created earlier (an older volume, or an Azure database nobody
+    ran the file against) can lack tables that a run needs only at its last
+    step. Checking up front turns that late raw SQL error into a clear one.
+    """
+    owns_conn = conn is None
+    connection = conn or get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT t, to_regclass(t) IS NULL "
+                "FROM unnest(%s::text[]) AS t",
+                (list(REQUIRED_TABLES),),
+            )
+            return [name for name, missing in cursor.fetchall() if missing]
+    finally:
+        if owns_conn:
+            connection.close()
+
+
+def schema_error_message(missing: List[str]) -> str:
+    return (
+        f"Database schema is incomplete (missing: {', '.join(missing)}). "
+        "Apply db/schema.sql to the database; it is safe to re-run. "
+        "See db/SCHEMA.md."
+    )
+
+
 def create_assessment(assessment: Dict[str, Any], conn=None) -> Dict[str, Any]:
     """Insert a new AOI assessment record.
 

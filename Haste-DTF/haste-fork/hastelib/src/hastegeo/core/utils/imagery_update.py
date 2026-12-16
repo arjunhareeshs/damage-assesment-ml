@@ -583,8 +583,11 @@ def prepare_update(
         aligned.append(out)
         registrations.append(reg["registration"])
 
+    # The plan refers to existing files by id; resolve ids through this map
+    # rather than assuming an id is a list position.
+    existing_by_id = dict(enumerate(existing))
     existing_desc = [
-        {"id": i, "url": e.url, **describe_tif(e.path)} for i, e in enumerate(existing)
+        {"id": i, "url": e.url, **describe_tif(e.path)} for i, e in existing_by_id.items()
     ]
     incoming_desc = [
         {"id": f"new{i}", "url": item.url, **describe_tif(path), "registration": reg}
@@ -593,14 +596,15 @@ def prepare_update(
     plan = plan_imagery_update(existing_desc, incoming_desc)
     # A file whose source URL is unknown is never retired: retiring it would
     # drop it from the mosaic while the layer could not record which URL went.
-    for i in [i for i in plan["retire_ids"] if not existing[i].url]:
+    plan_entry = {e["id"]: e for e in plan["existing"]}
+    for i in [i for i in plan["retire_ids"] if not existing_by_id[i].url]:
         plan["retire_ids"].remove(i)
         plan["keep_ids"].append(i)
-        plan["existing"][i]["action"] = "keep_under_new"
+        plan_entry[i]["action"] = "keep_under_new"
     plan["keep_ids"].sort()
 
-    keep = [existing[i] for i in plan["keep_ids"]]
-    retired = [existing[i] for i in plan["retire_ids"]]
+    keep = [existing_by_id[i] for i in plan["keep_ids"]]
+    retired = [existing_by_id[i] for i in plan["retire_ids"]]
     # Kept files go through the same grid step as the new ones, so every
     # mosaic input has the same bands, nodata and pixel lines: the mosaic
     # then tiles pixel for pixel. A file already on the grid is copied with

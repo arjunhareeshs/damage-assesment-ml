@@ -58,6 +58,7 @@ class TestAoiAssessmentPostprocessor(unittest.TestCase):
     def test_fails_when_no_imagery_covers_aoi(
         self, mock_store, mock_imagery, mock_queue, mock_runner
     ):
+        mock_store.missing_schema_tables.return_value = []
         mock_store.get_assessment.return_value = {
             "assessment_id": "ast-noimg-1",
             "image_layer_id": "layer-1",
@@ -85,6 +86,7 @@ class TestAoiAssessmentPostprocessor(unittest.TestCase):
     def test_completes_with_zero_results_when_no_buildings(
         self, mock_store, mock_imagery, mock_query, mock_queue, mock_runner
     ):
+        mock_store.missing_schema_tables.return_value = []
         mock_store.get_assessment.return_value = {
             "assessment_id": "ast-nobldg-1",
             "image_layer_id": "layer-1",
@@ -204,6 +206,27 @@ class TestRunningIsolation(unittest.TestCase):
         mock_store.requeue_or_fail_batch.assert_called_once()
         runner.cleanup_task.assert_called_once_with(job_id="job-1", task_id="t-1")
         self.assertNotIn(AoiAssessmentStatus.FAILED.value, self._final_statuses(mock_store))
+
+
+class TestSchemaCheck(unittest.TestCase):
+    @patch.object(aoi_proc, "UnifiedRunner")
+    @patch.object(aoi_proc, "AzureQueueHandler")
+    @patch.object(aoi_proc, "assessment_store")
+    def test_missing_table_fails_run_up_front_with_clear_error(
+        self, mock_store, mock_queue, mock_runner
+    ):
+        mock_store.get_assessment.return_value = {
+            "assessment_id": "ast-s",
+            "status": AoiAssessmentStatus.SUBMITTED.value,
+        }
+        mock_store.missing_schema_tables.return_value = ["hg_damage_results"]
+        mock_store.schema_error_message.return_value = "schema incomplete: hg_damage_results"
+        aoi_proc.AoiAssessmentPostprocessor("ast-s").process()
+
+        mock_store.update_assessment_status.assert_any_call(
+            "ast-s", AoiAssessmentStatus.FAILED.value, conn=None,
+            error="schema incomplete: hg_damage_results",
+        )
 
 
 class TestCancelCascade(unittest.TestCase):

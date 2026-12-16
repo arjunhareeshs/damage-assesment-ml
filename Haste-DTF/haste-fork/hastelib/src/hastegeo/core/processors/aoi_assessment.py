@@ -302,6 +302,11 @@ class AoiAssessmentPostprocessor:
     # steps
     # ------------------------------------------------------------------
     def _handle_discovering(self, ast: Dict[str, Any]) -> None:
+        # Fail now, with a clear message, rather than at aggregating after all
+        # the GPU work (the API checks at submit; this covers other entry points).
+        missing = assessment_store.missing_schema_tables(conn=self.conn)
+        if missing:
+            raise AssessmentConfigError(assessment_store.schema_error_message(missing))
         self._set_status(AoiAssessmentStatus.DISCOVERING.value)
         image_layer_id = ast["image_layer_id"]
         aoi = ast["aoi_geometry"]

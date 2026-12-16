@@ -15,6 +15,8 @@ from hastegeo.core.utils.assessment_store import (
     get_assessment_statistics,
     insert_processing_units,
     update_assessment_status,
+    missing_schema_tables,
+    schema_error_message,
     update_batch_status,
     upsert_damage_assessments,
     upsert_prediction_evidence,
@@ -166,6 +168,24 @@ class TestAssessmentStore(unittest.TestCase):
         self.assertNotIn("cancelling", params[0])
         self.assertEqual(params[1], 1800)
         conn.commit.assert_called_once()
+
+    def test_missing_schema_tables_lists_only_absent_ones(self):
+        conn, cursor = _mock_connection()
+        cursor.fetchall.return_value = [
+            ("hg_buildings", False),
+            ("hg_damage_results", True),
+        ]
+        missing = missing_schema_tables(conn=conn)
+        self.assertEqual(missing, ["hg_damage_results"])
+        self.assertIn("to_regclass", cursor.execute.call_args[0][0])
+        msg = schema_error_message(missing)
+        self.assertIn("hg_damage_results", msg)
+        self.assertIn("db/schema.sql", msg)
+
+    def test_complete_schema_reports_nothing_missing(self):
+        conn, cursor = _mock_connection()
+        cursor.fetchall.return_value = [("hg_buildings", False)]
+        self.assertEqual(missing_schema_tables(conn=conn), [])
 
     def test_skipped_batch_cascades_to_units(self):
         conn, cursor = _mock_connection()

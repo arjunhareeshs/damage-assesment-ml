@@ -122,6 +122,21 @@ class TestScoreCrops(unittest.TestCase):
         np.testing.assert_allclose(out, singles, atol=1e-6)
         np.testing.assert_allclose(out.sum(axis=1), 1.0, atol=1e-5)
 
+    def test_crops_are_prepared_one_chunk_at_a_time(self):
+        import unittest.mock as mock
+
+        sizes = []
+        real_empty = np.empty
+
+        def spy_empty(shape, *a, **k):
+            if isinstance(shape, tuple) and len(shape) == 4:
+                sizes.append(shape[0])
+            return real_empty(shape, *a, **k)
+
+        with mock.patch.object(infer.np, "empty", spy_empty):
+            infer.score_crops(StubCropModel(), _tile(), _boxes(10), self.cpu, crops_per_forward=4)
+        self.assertEqual(sizes, [4, 4, 2])
+
     def test_batch_size_does_not_change_results(self):
         tile, boxes = _tile(), _boxes(9)
         ref = infer.score_crops(StubCropModel(), tile, boxes, self.cpu, crops_per_forward=9)

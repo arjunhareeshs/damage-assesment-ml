@@ -5,7 +5,7 @@ PostgreSQL 16 + PostGIS 3.4. All geometry is EPSG:4326 (lon/lat).
 The whole schema is one file, [`schema.sql`](schema.sql). There are no migrations.
 
 - **New database:** `docker-compose.yml` mounts `schema.sql` into the postgis container. It runs automatically the first time the container starts with an empty `postgis-data` volume.
-- **Existing database:** every statement is `IF NOT EXISTS`, so you can re-apply the file safely. It creates whatever is missing and leaves existing tables and data alone:
+- **Existing database:** the file is only auto-applied to an *empty* volume, so a database created before a table was added (an old local volume, or an Azure database nobody ran the file against) is missing it. Apply the file by hand after every upgrade. Submitting an assessment checks that all pipeline tables exist and returns HTTP 503 naming the missing ones, and a run that starts without them fails at once with the same message. Every statement is `IF NOT EXISTS`, so you can re-apply the file safely. It creates whatever is missing and leaves existing tables and data alone:
 
   ```bash
   docker exec -i haste-postgis-1 psql -U haste -d haste < db/schema.sql

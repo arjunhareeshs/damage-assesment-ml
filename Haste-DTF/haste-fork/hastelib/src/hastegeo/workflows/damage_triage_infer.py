@@ -679,21 +679,27 @@ def score_crops(
     spec = model_spec(model)
     size = spec.input_size
     hwc = np.transpose(tile, (1, 2, 0))
-    batch = np.empty((len(boxes), 3, size, size), dtype=np.float32)
-    for i, (x0, y0, x1, y1) in enumerate(boxes):
-        crop = cv2.resize(
-            np.ascontiguousarray(hwc[y0:y1, x0:x1]),
-            (size, size),
-            interpolation=cv2.INTER_AREA,
-        )
-        batch[i] = np.transpose(spec.normalize(crop), (2, 0, 1))
 
-    chunk = crops_per_forward if crops_per_forward and crops_per_forward > 0 else len(batch)
+    def prepare(start: int, count: int) -> np.ndarray:
+        """Resized, normalized float32 crops ``boxes[start:start+count]``."""
+        batch = np.empty((count, 3, size, size), dtype=np.float32)
+        for i, (x0, y0, x1, y1) in enumerate(boxes[start : start + count]):
+            crop = cv2.resize(
+                np.ascontiguousarray(hwc[y0:y1, x0:x1]),
+                (size, size),
+                interpolation=cv2.INTER_AREA,
+            )
+            batch[i] = np.transpose(spec.normalize(crop), (2, 0, 1))
+        return batch
+
+    # Crops are prepared one chunk at a time, so peak host memory is
+    # ``chunk`` crops, not the whole window's worth.
+    chunk = crops_per_forward if crops_per_forward and crops_per_forward > 0 else len(boxes)
     out = []
     idx = 0
-    while idx < len(batch):
-        n = min(chunk, len(batch) - idx)
-        x = torch.from_numpy(batch[idx : idx + n])
+    while idx < len(boxes):
+        n = min(chunk, len(boxes) - idx)
+        x = torch.from_numpy(prepare(idx, n))
         try:
             with torch.inference_mode():
                 out.append(model(x.to(device)).cpu().numpy())

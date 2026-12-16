@@ -4712,6 +4712,12 @@ async def PutAoiAssessment(req: func.HttpRequest) -> func.HttpResponse:
         except ValueError as val_err:
             return func.HttpResponse(f"Invalid AOI: {val_err}", status_code=400)
 
+        missing_tables = await asyncio.to_thread(assessment_store.missing_schema_tables)
+        if missing_tables:
+            message = assessment_store.schema_error_message(missing_tables)
+            logger.error(f"PutAoiAssessment refused: {message}")
+            return func.HttpResponse(message, status_code=503)
+
         aoi_json = mapping(aoi_geom)
         from hastegeo.core.utils.aoi_analysis import analyze_aoi
         from hastegeo.core.utils.imagery_catalog import imagery_for_aoi
