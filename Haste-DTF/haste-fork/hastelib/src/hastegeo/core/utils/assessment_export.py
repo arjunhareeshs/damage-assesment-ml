@@ -65,9 +65,6 @@ def fetch_results(
     owns_conn = conn is None
     connection = conn or get_connection()
     try:
-        from .assessment_store import ensure_review_schema
-
-        ensure_review_schema(connection)
         with connection.cursor() as cursor:
             cursor.execute(
                 """

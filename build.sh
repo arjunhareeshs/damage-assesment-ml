@@ -3,19 +3,18 @@
 # or download model files. Outside Docker's image cache it only writes
 # the build mode, HASTE_HOST_CUDA_DIR and DOCKER_GID into Haste-DTF/haste-fork/docker/.env.
 #
-#   ./build.sh                 auto (default): GPU build when this machine has
-#                              an NVIDIA GPU, Docker's nvidia runtime and CUDA 12
-#                              libraries; otherwise the CPU build
-#   ./build.sh --gpu           force the GPU build (alias: --host-cuda)
-#   ./build.sh --cpu           force the CPU build (CPU torch, no CUDA at all)
+#   ./build.sh                 GPU build (the only mode): needs an NVIDIA GPU,
+#                              Docker's nvidia runtime and CUDA 12 libraries,
+#                              and stops with an error when any is missing
+#   ./build.sh --gpu           same (alias: --host-cuda)
 #   ./build.sh --no-cache      rebuild every layer
 #
 # There is one compose file (docker-compose.yml); the mode is stored in
 # docker/.env, so a plain `docker compose up -d` afterwards uses it.
 # GPU build: only torch + torchvision are downloaded (the CUDA build, without
-# CUDA libraries); CUDA itself is used from this machine. Only model inference
-# (haste-training) gets the GPU, and falls back to CPU when none can be
-# attached; all other services and tasks run on CPU.
+# CUDA libraries); CUDA itself is used from this machine. Model inference
+# (haste-training) runs on the GPU only, with no CPU fallback; the other
+# services and tasks need no GPU.
 #
 # The GPU build needs a pip `site-packages/nvidia` folder with CUDA 12
 # libraries (what `pip install torch` installs on the host). It is found from
@@ -51,7 +50,6 @@ extra=()
 for arg in "$@"; do
     case "$arg" in
         --gpu|--host-cuda) mode_name=host ;;
-        --cpu) mode_name=cpu ;;
         --no-cache) extra+=(--no-cache) ;;
         -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown argument: $arg (see ./build.sh --help)" ;;
@@ -125,24 +123,12 @@ if [ "$mode_name" = auto ] || [ "$mode_name" = host ]; then
     cuda_dir="$(find_host_cuda)"
     libs_problem="$(host_cuda_libs_problem "$cuda_dir")"
     gpu_problem_msg="$(gpu_problem)"
-    if [ "$mode_name" = auto ]; then
-        if [ -z "$libs_problem" ] && [ -z "$gpu_problem_msg" ]; then
-            mode_name=host
-        else
-            echo "[build.sh] No usable GPU: ${gpu_problem_msg:-$libs_problem}"
-            echo "[build.sh] Building the CPU images (use --host-cuda to force the GPU build)."
-            mode_name=cpu
-        fi
-    else
-        # Forced GPU build: the libraries are required (torch can't load
-        # without them); a missing GPU/runtime only means CPU at runtime.
-        [ -z "$libs_problem" ] || die "$libs_problem
+    # Damage triage runs on the GPU only: refuse to build without one.
+    [ -z "$libs_problem" ] || die "$libs_problem
   Install CUDA 12 runtime wheels on the host (e.g. pip install --user torch), or
-  point HASTE_HOST_CUDA_DIR at a site-packages/nvidia folder that has them,
-  or build with --cpu instead."
-        [ -z "$gpu_problem_msg" ] \
-            || echo "[build.sh] WARNING: $gpu_problem_msg; models will run on CPU until a GPU is available."
-    fi
+  point HASTE_HOST_CUDA_DIR at a site-packages/nvidia folder that has them."
+    [ -z "$gpu_problem_msg" ] || die "No usable GPU: $gpu_problem_msg"
+    mode_name=host
 fi
 
 case "$mode_name" in
@@ -154,14 +140,6 @@ case "$mode_name" in
         unset_env_var HASTE_ENABLE_GPU
         unset HASTE_TORCH_VARIANT HASTE_ENABLE_GPU
         mode="GPU for model inference: torch + torchvision only, CUDA from this machine ($cuda_dir)"
-        ;;
-    cpu)
-        unset_env_var HASTE_HOST_CUDA_DIR
-        set_env_var HASTE_TORCH_VARIANT cpu
-        set_env_var HASTE_ENABLE_GPU 0
-        export HASTE_TORCH_VARIANT=cpu HASTE_ENABLE_GPU=0
-        unset HASTE_HOST_CUDA_DIR
-        mode="CPU only (CPU torch in haste-training)"
         ;;
 esac
 
@@ -260,7 +238,6 @@ else
 fi
 if [ "$smoke_failed" -ne 0 ]; then
     echo "[build.sh] Smoke tests FAILED (details above). The images are built but not usable as-is." >&2
-    [ "$mode_name" = host ] && echo "[build.sh] For a GPU failure, ./build.sh --cpu gives a working CPU stack." >&2
     exit 1
 fi
 

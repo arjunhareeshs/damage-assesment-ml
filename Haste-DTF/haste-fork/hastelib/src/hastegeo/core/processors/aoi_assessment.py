@@ -70,6 +70,12 @@ _CANCEL_STATES = (
 )
 
 
+# Every column of hg_prediction_evidence that is NOT NULL and comes from the line.
+_EVIDENCE_REQUIRED_KEYS = (
+    "building_id", "unit_id", "probs", "class", "confidence", "coverage_fraction",
+)
+
+
 class AssessmentConfigError(ValueError):
     """A required assessment parameter is missing or invalid."""
 
@@ -143,6 +149,46 @@ class AoiAssessmentPreprocessor:
         # Visible immediately: the first step should start right away.
         self.queue_client.put_message(json.dumps(msg), visibility_timeout=0)
         return msg
+
+
+DEFAULT_STALE_SECONDS = 1800
+
+
+def sweep_stale_assessments(
+    config: Optional[Config] = None, stale_seconds: Optional[int] = None
+) -> List[str]:
+    """Re-enqueue assessments that stopped advancing.
+
+    Every step writes the assessment's status (and so ``updated_at``) and
+    re-enqueues itself, and every step is idempotent. A run that is not
+    terminal and has not been updated for ``stale_seconds`` has therefore
+    lost its queue message: the worker died between dequeue and the next
+    write (OOM, redeploy; the queue's ``maxDequeueCount`` of 1 then poisons
+    the message), or a cancel request set ``cancelling`` but the enqueue
+    failed. Sending a fresh message resumes it from its stored state.
+
+    ``stale_seconds`` (env ``HASTE_ASSESSMENT_STALE_SECONDS``, default 1800)
+    must be longer than the slowest single step (aggregating a large AOI),
+    or a step still running gets a second, concurrent worker.
+    """
+    if stale_seconds is None:
+        stale_seconds = int(
+            os.getenv("HASTE_ASSESSMENT_STALE_SECONDS") or DEFAULT_STALE_SECONDS
+        )
+    config = config or Config()
+    logger = Logger.get_logger(__name__)
+    ids = assessment_store.claim_stale_assessments(stale_seconds)
+    for assessment_id in ids:
+        try:
+            AoiAssessmentPreprocessor(assessment_id, config=config).send_to_queue()
+            logger.warning(
+                "Assessment %s had no update for %ds; re-enqueued",
+                assessment_id, stale_seconds,
+            )
+        except Exception as exc:
+            # updated_at was touched, so the next sweep after stale_seconds retries.
+            logger.error("Could not re-enqueue stale assessment %s: %s", assessment_id, exc)
+    return ids
 
 
 class AoiAssessmentPostprocessor:
@@ -392,23 +438,7 @@ class AoiAssessmentPostprocessor:
         for b in assessment_store.get_batches(self.assessment_id, conn=self.conn):
             if b["status"] != BatchStatus.RUNNING.value or not b.get("runner_task_id"):
                 continue
-            job_id, task_id = b.get("runner_job_id"), b["runner_task_id"]
-            task_status = self.runner.get_task_status(job_id=job_id, task_id=task_id)
-            if task_status == self.config.get_status_types().COMPLETED.value:
-                self._ingest_batch_outputs(b, ast, max_attempts)
-                self.runner.cleanup_task(job_id=job_id, task_id=task_id)
-            elif task_status == self.config.get_status_types().FAILED.value:
-                new_status = assessment_store.requeue_or_fail_batch(
-                    b["batch_id"], max_attempts, f"runner task {task_id} failed", conn=self.conn
-                )
-                self.logger.warning(
-                    "Batch %s task %s failed; batch now %s", b["batch_id"], task_id, new_status
-                )
-                self.runner.cleanup_task(job_id=job_id, task_id=task_id)
-            else:
-                assessment_store.renew_batch_lease(
-                    b["batch_id"], lease_seconds=lease_seconds, conn=self.conn
-                )
+            self._poll_batch(b, ast, max_attempts, lease_seconds)
 
         batches = assessment_store.get_batches(self.assessment_id, conn=self.conn)
         running = [b for b in batches if b["status"] == BatchStatus.RUNNING.value]
@@ -436,6 +466,74 @@ class AoiAssessmentPostprocessor:
         else:
             self._set_status(AoiAssessmentStatus.AGGREGATING.value, **progress)
             self._re_enqueue()
+
+    def _poll_batch(
+        self,
+        b: Dict[str, Any],
+        ast: Dict[str, Any],
+        max_attempts: int,
+        lease_seconds: int,
+    ) -> None:
+        """Check one running batch's runner task and act on its state.
+
+        Errors stay with this batch: they never fail the assessment. A
+        status check that raises (e.g. a Docker daemon hiccup) only skips the
+        lease renewal, so a batch whose task stays unreachable is retried or
+        failed by ``expire_leases`` once its lease runs out. An ingest that
+        raises sends the batch back through ``requeue_or_fail_batch``.
+        """
+        batch_id = b["batch_id"]
+        job_id, task_id = b.get("runner_job_id"), b["runner_task_id"]
+        status_types = self.config.get_status_types()
+        try:
+            task_status = self.runner.get_task_status(job_id=job_id, task_id=task_id)
+        except Exception as exc:
+            self.logger.warning(
+                "Batch %s: could not read status of task %s (lease not renewed): %s",
+                batch_id, task_id, exc,
+            )
+            return
+
+        if task_status == status_types.COMPLETED.value:
+            try:
+                self._ingest_batch_outputs(b, ast, max_attempts)
+            except Exception as exc:
+                self._rollback()
+                new_status = assessment_store.requeue_or_fail_batch(
+                    batch_id, max_attempts,
+                    f"ingesting task {task_id} output failed: {exc}", conn=self.conn,
+                )
+                self.logger.error(
+                    "Batch %s: ingest of task %s failed; batch now %s",
+                    batch_id, task_id, new_status, exc_info=True,
+                )
+            self._cleanup_task(job_id, task_id)
+        elif task_status == status_types.FAILED.value:
+            new_status = assessment_store.requeue_or_fail_batch(
+                batch_id, max_attempts, f"runner task {task_id} failed", conn=self.conn
+            )
+            self.logger.warning(
+                "Batch %s task %s failed; batch now %s", batch_id, task_id, new_status
+            )
+            self._cleanup_task(job_id, task_id)
+        else:
+            assessment_store.renew_batch_lease(
+                batch_id, lease_seconds=lease_seconds, conn=self.conn
+            )
+
+    def _cleanup_task(self, job_id: Optional[str], task_id: str) -> None:
+        try:
+            self.runner.cleanup_task(job_id=job_id, task_id=task_id)
+        except Exception as exc:
+            self.logger.warning("Could not clean up task %s: %s", task_id, exc)
+
+    def _rollback(self) -> None:
+        """Clear an aborted transaction on a shared connection, if any."""
+        if self.conn is not None:
+            try:
+                self.conn.rollback()
+            except Exception:
+                pass
 
     def _build_batch_config(
         self, ast: Dict[str, Any], cfg: Dict[str, Any], batch_id: str
@@ -560,7 +658,16 @@ class AoiAssessmentPostprocessor:
                 conn=self.conn,
             )
             return
-        manifest = json.loads(manifest_text)
+        try:
+            manifest = json.loads(manifest_text)
+            if not isinstance(manifest, dict):
+                raise ValueError(f"expected a JSON object, got {type(manifest).__name__}")
+        except ValueError as exc:
+            assessment_store.requeue_or_fail_batch(
+                batch_id, max_attempts, f"{MANIFEST_FILENAME} unreadable: {exc}",
+                conn=self.conn,
+            )
+            return
 
         expected = ast.get("model_digest")
         if expected and manifest.get("model_digest") != expected:
@@ -579,11 +686,29 @@ class AoiAssessmentPostprocessor:
             job_id=job_id, task_id=task_id, filename=EVIDENCE_FILENAME
         ) or ""
         rows = []
-        for line in evidence_text.splitlines():
-            if line.strip():
+        skipped = 0
+        for lineno, line in enumerate(evidence_text.splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
                 rec = json.loads(line)
-                rec["assessment_id"] = self.assessment_id
-                rows.append(rec)
+                missing = [k for k in _EVIDENCE_REQUIRED_KEYS if rec.get(k) is None]
+                if missing:
+                    raise ValueError(f"missing {', '.join(missing)}")
+            except (ValueError, AttributeError) as exc:
+                skipped += 1
+                if skipped <= 5:
+                    self.logger.warning(
+                        "Batch %s: skipping %s line %d: %s",
+                        batch_id, EVIDENCE_FILENAME, lineno, exc,
+                    )
+                continue
+            rec["assessment_id"] = self.assessment_id
+            rows.append(rec)
+        if skipped:
+            self.logger.warning(
+                "Batch %s: skipped %d unreadable evidence line(s)", batch_id, skipped
+            )
         if rows:
             assessment_store.upsert_prediction_evidence(
                 self.assessment_id, rows, conn=self.conn
@@ -594,7 +719,9 @@ class AoiAssessmentPostprocessor:
         assessment_store.update_batch_status(
             batch_id, BatchStatus.COMPLETED.value, conn=self.conn
         )
-        self.logger.info("Batch %s ingested: %d evidence rows", batch_id, len(rows))
+        self.logger.info(
+            "Batch %s ingested: %d evidence rows (%d skipped)", batch_id, len(rows), skipped
+        )
 
     def _handle_aggregating(self, ast: Dict[str, Any]) -> None:
         image_layer_id = ast["image_layer_id"]
@@ -627,6 +754,8 @@ class AoiAssessmentPostprocessor:
         assessment_store.upsert_damage_assessments(
             self.assessment_id, results, conn=self.conn
         )
+        # The run's output table (db/SCHEMA.md): class + footprint GeoJSON.
+        assessment_store.write_damage_results(self.assessment_id, conn=self.conn)
         # Make these results the current per-building output (original
         # footprints, latest successful class) for HASTE and the Texas app.
         current_damage.publish_current_results(self.assessment_id, conn=self.conn)
@@ -657,15 +786,9 @@ class AoiAssessmentPostprocessor:
 
     def _handle_cancelling(self, ast: Dict[str, Any]) -> None:
         for b in assessment_store.get_batches(self.assessment_id, conn=self.conn):
-            if b["status"] == BatchStatus.RUNNING.value and b.get("runner_task_id"):
-                try:
-                    self.runner.cleanup_task(
-                        job_id=b.get("runner_job_id"), task_id=b["runner_task_id"]
-                    )
-                except Exception as exc:
-                    self.logger.warning(
-                        "Could not stop task %s: %s", b["runner_task_id"], exc
-                    )
+            if b["status"] == BatchStatus.RUNNING.value:
+                if b.get("runner_task_id"):
+                    self._cleanup_task(b.get("runner_job_id"), b["runner_task_id"])
                 assessment_store.update_batch_status(
                     b["batch_id"], BatchStatus.FAILED.value,
                     error="assessment cancelled", conn=self.conn,

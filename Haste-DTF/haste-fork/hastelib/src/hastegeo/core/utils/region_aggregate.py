@@ -23,6 +23,25 @@ from hastegeo.core.utils.dtf_constants import DTF_CATEGORIES
 logger = logging.getLogger(__name__)
 
 
+def _as_float(value: Any, default: Optional[float]) -> Optional[float]:
+    """``float(value)``, or ``default`` when it is missing or not a number."""
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except (ValueError, TypeError):
+        return default
+
+
+def _valid_class(value: Any) -> Optional[int]:
+    """The class index if it names a DTF category, else ``None``."""
+    try:
+        idx = int(value)
+    except (ValueError, TypeError):
+        return None
+    return idx if 0 <= idx < len(DTF_CATEGORIES) else None
+
+
 def aggregate(
     evidence_rows: List[Dict[str, Any]],
     eligible_buildings: List[Dict[str, Any]],
@@ -51,22 +70,29 @@ def aggregate(
         List[Dict[str, Any]]: Final assessment results for hg_damage_assessments.
     """
     config = config or {}
-    uncertain_threshold = config.get("uncertain_confidence_threshold")
-    if uncertain_threshold is not None:
-        try:
-            uncertain_threshold = float(uncertain_threshold)
-        except (ValueError, TypeError):
-            uncertain_threshold = None
+    uncertain_threshold = _as_float(config.get("uncertain_confidence_threshold"), None)
+    min_valid_fraction = _as_float(config.get("min_valid_pixel_fraction"), 0.5)
 
-    min_valid_fraction = float(config.get("min_valid_pixel_fraction", 0.5))
-
-    # Group evidence by building_id, filtering out evidence below min_valid_pixel_fraction
+    # Group evidence by building_id, dropping evidence below
+    # min_valid_pixel_fraction and evidence whose class is not a DTF category
+    # (a model with the wrong head) or has no confidence: either would
+    # otherwise reach hg_damage_results and fail its CHECK for the whole run.
     evidence_by_bldg: Dict[str, List[Dict[str, Any]]] = {}
+    n_invalid = 0
     for ev in evidence_rows:
-        if float(ev.get("valid_pixel_fraction", 1.0)) < min_valid_fraction:
+        if _as_float(ev.get("valid_pixel_fraction"), 1.0) < min_valid_fraction:
+            continue
+        if _valid_class(ev.get("class")) is None or _as_float(ev.get("confidence"), None) is None:
+            n_invalid += 1
             continue
         b_id = str(ev["building_id"])
         evidence_by_bldg.setdefault(b_id, []).append(ev)
+
+    if n_invalid:
+        logger.warning(
+            "Dropped %d evidence row(s) with an out-of-range class or no confidence",
+            n_invalid,
+        )
 
     results: List[Dict[str, Any]] = []
 
@@ -74,7 +100,7 @@ def aggregate(
         b_id = str(b["building_id"])
         b_layer_id = b.get("image_layer_id") or image_layer_id or ""
         boundary_int = bool(b.get("boundary_intersecting", False))
-        overlap_frac = float(b.get("aoi_overlap_fraction", 1.0))
+        overlap_frac = _as_float(b.get("aoi_overlap_fraction"), 1.0)
 
         b_evidence = evidence_by_bldg.get(b_id, [])
 
@@ -86,19 +112,15 @@ def aggregate(
             sorted_ev = sorted(
                 b_evidence,
                 key=lambda x: (
-                    -float(x.get("coverage_fraction", 0.0)),
-                    -float(x.get("confidence", 0.0)),
+                    -_as_float(x.get("coverage_fraction"), 0.0),
+                    -_as_float(x.get("confidence"), 0.0),
                     str(x.get("unit_id", "")),
                 ),
             )
             winner = sorted_ev[0]
             conf = float(winner["confidence"])
-            cls_idx = int(winner["class"])
-            cls_name = (
-                DTF_CATEGORIES[cls_idx]
-                if 0 <= cls_idx < len(DTF_CATEGORIES)
-                else None
-            )
+            cls_idx = _valid_class(winner["class"])
+            cls_name = DTF_CATEGORIES[cls_idx]
 
             # Determine status
             if uncertain_threshold is not None and conf < uncertain_threshold:

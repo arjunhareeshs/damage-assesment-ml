@@ -26,34 +26,6 @@ logger = logging.getLogger(__name__)
 PUBLISHABLE_STATUS = "completed"
 
 
-_SCHEMA_READY = False
-
-
-def ensure_schema(connection) -> None:
-    """Add the 0003 columns if the migration was not applied.
-
-    Existing Docker volumes never re-run init scripts, so without this a
-    deployment that skipped 0003 would fail every publish. Idempotent.
-    """
-    global _SCHEMA_READY
-    if _SCHEMA_READY:
-        return
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "ALTER TABLE hg_buildings ADD COLUMN IF NOT EXISTS last_assessment_id TEXT"
-        )
-        cursor.execute(
-            "ALTER TABLE hg_buildings ADD COLUMN IF NOT EXISTS result_status TEXT"
-        )
-        cursor.execute("DROP INDEX IF EXISTS hg_buildings_damaged_idx")
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS hg_buildings_damaged_gix "
-            "ON hg_buildings USING GIST (geometry) WHERE damage_class IS NOT NULL"
-        )
-    connection.commit()
-    _SCHEMA_READY = True
-
-
 def damage_color(damage_class: Optional[int]) -> str:
     if damage_class is None or not 0 <= int(damage_class) < len(DTF_CLASS_COLORS):
         return DTF_UNKNOWN_COLOR
@@ -72,10 +44,6 @@ def publish_current_results(assessment_id: str, conn=None) -> int:
     owns_conn = conn is None
     connection = conn or get_connection()
     try:
-        ensure_schema(connection)
-        from .assessment_store import ensure_review_schema
-
-        ensure_review_schema(connection)
         with connection.cursor() as cursor:
             cursor.execute(
                 """

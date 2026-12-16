@@ -379,6 +379,34 @@ async def GetRunAoiAssessmentQueueMessage(msg: func.QueueMessage) -> None:
         )
 
 
+@app.function_name(name="AoiAssessmentSweeperTimer")
+@app.timer_trigger(
+    arg_name="timer",
+    schedule=os.getenv("HASTE_ASSESSMENT_SWEEP_SCHEDULE", "0 */5 * * * *"),
+    run_on_startup=False,
+    use_monitor=False,
+)
+async def AoiAssessmentSweeper(timer: func.TimerRequest) -> None:
+    """Re-enqueue large-AOI assessments whose queue message was lost.
+
+    See ``sweep_stale_assessments``: a worker killed mid-step leaves the run
+    in a non-terminal status with no message to advance it.
+    """
+    try:
+        from hastegeo.core.processors.aoi_assessment import (
+            sweep_stale_assessments,
+        )
+
+        ids = await asyncio.to_thread(sweep_stale_assessments, config)
+        if ids:
+            logger.warning(f"AoiAssessmentSweeper re-enqueued: {ids}")
+    except Exception as e:
+        logger.error(
+            f"AoiAssessmentSweeper error: {e}\n{traceback.format_exc()}",
+            stack_info=True,
+        )
+
+
 @app.function_name(name="GetRunInferenceQueueTrigger")
 @app.queue_trigger(
     arg_name="msg",

@@ -3706,7 +3706,7 @@ async def GetBuildingFootprintsGeoJSON(
 )
 async def GetHgBuildingsGeoJSON(req: func.HttpRequest) -> func.HttpResponse:
     """Every classified hg_buildings row for an image layer, as a GeoJSON
-    FeatureCollection (docs/OptionB_AOI_Integration_Plan.md Module 6.7).
+    FeatureCollection.
 
     Only buildings with a published damage result: the Visualizer's
     per-building layer fetches this for the current viewport to render

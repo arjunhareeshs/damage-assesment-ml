@@ -14,6 +14,7 @@ these names from that module keep working.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 
@@ -56,7 +57,18 @@ def compute_tile_windows(raster_width: int, raster_height: int, tile_size: int):
 
 
 def compute_model_digest(checkpoint_path: str) -> str:
-    """sha256 of a checkpoint file, read in chunks."""
+    """sha256 of a checkpoint file, read in chunks.
+
+    Memoised per (path, size, mtime): a runner verifies the same ~1.2 GB
+    checkpoint in more than one place, and hashing it once is enough. A
+    changed file has a new size/mtime, so it is always re-hashed.
+    """
+    st = os.stat(checkpoint_path)
+    return _digest_cached(checkpoint_path, st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=8)
+def _digest_cached(checkpoint_path: str, size: int, mtime_ns: int) -> str:
     h = hashlib.sha256()
     with open(checkpoint_path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):

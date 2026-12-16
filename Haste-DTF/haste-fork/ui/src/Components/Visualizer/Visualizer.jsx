@@ -14,8 +14,7 @@ import "../../assets/css/visualizer.css";
 import { addOpenBasemap } from "../../util/basemap";
 import { getAzureMapsAuthOptions, isAzureMapsPlaceholder } from "../../util/azureMapsAuth";
 
-// AOI-scoped DamageTriageFormer (Option B, AOI-scoped —
-// docs/OptionB_AOI_Integration_Plan.md Module 6.7). Color ramp for the
+// AOI-scoped DamageTriageFormer. Color ramp for the
 // per-building vector layer, indexed by dtf_class (0..4) — same 5-color
 // damage scale (white -> dark red) the whole-layer path's raster output
 // uses (DTF_IDX_TO_COLOR in damage_triage_infer.py), so both paths read
@@ -410,8 +409,8 @@ const Visualizer = ({ setModalComponent }) => {
     map.layers.add(layer);
   }
 
-  // Adds the AOI-scoped DamageTriageFormer per-building vector layer
-  // (docs/OptionB_AOI_Integration_Plan.md Module 6.7). Unlike
+  // Adds the AOI-scoped DamageTriageFormer per-building vector layer.
+  // Unlike
   // loadPredictedDamageLayer/loadPredictionsLayer (raster TileLayers, one
   // color per pixel), this is a real vector layer — one clickable polygon
   // per classified building — because the AOI-scoped path never rasterizes

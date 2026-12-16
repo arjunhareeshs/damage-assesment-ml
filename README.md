@@ -90,7 +90,7 @@ GetAoiPredictionsGpkg (excludes rejected, on demand)
     │   ├── api/hastefuncapi/               Azure Functions HTTP API
     │   ├── api/hastefuncqueues/            Azure Functions queue triggers (job workers)
     │   ├── ui/src/Components/              React UI (LabelingTool, Visualizer, BuildingValidation)
-    │   ├── db/migrations/                  PostGIS schema (hg_buildings)
+    │   ├── db/schema.sql, db/SCHEMA.md     PostGIS schema (single file) + table reference
     │   ├── docker/                         docker-compose.yml + per-service Dockerfiles
     │   └── external/damage-triage-former/  DTF model: training + inference code
     │       └── src/model/                  DINOv3 backbone, gated damage head, net.py
@@ -105,8 +105,8 @@ cd Haste-DTF/haste-fork
 docker compose -f docker/docker-compose.yml up
 ```
 
-Brings up: Azurite (blob/queue emulator), a PostGIS database (`hg_buildings`
-schema auto-applied from `db/migrations/` on first start), TiTiler, the two
+Brings up: Azurite (blob/queue emulator), a PostGIS database (schema
+auto-applied from `db/schema.sql` on first start), TiTiler, the two
 Azure Functions apps, and the React UI at `localhost:4280`.
 
 Local `hastelib/` source changes take effect on rebuild without publishing a

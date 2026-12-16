@@ -8,6 +8,12 @@ import { apiPost } from "../util/api";
 
 import ProgressBar from "./OtherComponents/ProgressBar";
 
+// 8 MB chunks, 4 in flight. Must stay below nginx client_max_body_size
+// (docker/nginx.conf).
+const CHUNK_SIZE = 8 * 1024 * 1024;
+const CONCURRENCY = 4;
+const CHUNK_RETRIES = 2;
+
 const CreateEditImageLayerFileUploader = ({
   setComponentState,
   componentState,
@@ -47,46 +53,63 @@ const CreateEditImageLayerFileUploader = ({
       console.error("Missing projectId while uploading file chunks.");
       return;
     }
-    var tempFileUrl = "";
-    const chunkSize = 4 * 1024 * 1024;
-    const totalChunks = Math.ceil(file.value.size / chunkSize);
+    const size = file.value.size;
+    const totalChunks = Math.max(1, Math.ceil(size / CHUNK_SIZE));
 
-    setProgress("Starting");
-    for (let start = 0; start < file.value.size; start += chunkSize) {
-      const chunk = file.value.slice(start, start + chunkSize);
+    const sendChunk = async (index) => {
+      const start = index * CHUNK_SIZE;
       const formData = new FormData();
       formData.append("project_id", componentState.projectId);
       formData.append("file_id", file.id);
-      formData.append("chunk_number", start / chunkSize);
+      formData.append("chunk_number", index);
       formData.append("total_chunks", totalChunks);
-      formData.append("chunk", chunk);
+      formData.append("chunk", file.value.slice(start, start + CHUNK_SIZE));
       formData.append("action", "add | cancel");
       if (dataFormat) {
         formData.append("data_format", dataFormat);
       }
-
-      try {
-        const response = await apiPost("UploadFileByChunk", formData, true);
-        if (!response) {
-          console.error(`Failed to upload chunk ${start / chunkSize}`);
-          break;
+      let lastError;
+      for (let attempt = 0; attempt <= CHUNK_RETRIES; attempt++) {
+        try {
+          return await apiPost("UploadFileByChunk", formData, true);
+        } catch (error) {
+          lastError = error;
+          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
         }
-
-        if (response.outputUrl) {
-          tempFileUrl = response.outputUrl;
-        }
-
-        setProgress(
-          (((start + chunkSize) / file.value.size) * 100).toFixed(2)
-        );
-      } catch (error) {
-        setProgress("Error");
-        console.error(`Error uploading chunk ${start / chunkSize}:`, error);
-        break;
       }
-    }
+      throw lastError;
+    };
 
-    setFileUrl(tempFileUrl);
+    setProgress("Starting");
+    let doneBytes = 0;
+    const markDone = (index) => {
+      doneBytes += Math.min(CHUNK_SIZE, size - index * CHUNK_SIZE);
+      setProgress(((doneBytes / size) * 100).toFixed(2));
+    };
+
+    try {
+      // Chunks 0..n-2 go up in parallel (each is its own staged block on the
+      // server). The last chunk is sent only after they all landed, because
+      // the server assembles the file when it receives the final chunk.
+      let next = 0;
+      const lastIndex = totalChunks - 1;
+      const worker = async () => {
+        while (next < lastIndex) {
+          const index = next++;
+          await sendChunk(index);
+          markDone(index);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, lastIndex) }, worker)
+      );
+      const response = await sendChunk(lastIndex);
+      markDone(lastIndex);
+      setFileUrl(response?.outputUrl || "");
+    } catch (error) {
+      setProgress("Error");
+      console.error("Error uploading file:", error);
+    }
   };
 
   return (

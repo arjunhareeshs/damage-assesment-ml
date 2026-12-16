@@ -102,8 +102,7 @@ def count_buildings_in_aoi(
     """Same predicate as ``buildings_in_aoi``, but ``SELECT count(*)`` only.
 
     Backs a pre-submit "this AOI contains N buildings" preview so an
-    analyst can be warned before queuing a very large per-building-crop
-    run (see ``docs/OptionB_AOI_Integration_Plan.md`` "Biggest pitfalls" #5).
+    analyst can be warned before queuing a very large run.
     """
     if not aoi_geojson and not building_ids:
         raise ValueError(

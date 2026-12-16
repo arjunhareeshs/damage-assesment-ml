@@ -4,8 +4,7 @@ import { apiPut } from "../../util/api";
 import settings from "../../assets/json/settings.json";
 import { getAzureMapsAuthOptions, isAzureMapsPlaceholder } from "../../util/azureMapsAuth";
 
-// AOI-scoped DamageTriageFormer (Option B, AOI-scoped —
-// docs/OptionB_AOI_Integration_Plan.md Module 5). "draw-rectangle" is not
+// AOI-scoped DamageTriageFormer AOI drawing. "draw-rectangle" is not
 // used by any other DrawingToolbar button, so it's free to repurpose
 // exclusively for area-of-interest capture: an AOI is a spatial filter,
 // not a damage label, so it must never enter the labeling shape source

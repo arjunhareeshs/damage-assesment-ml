@@ -83,10 +83,9 @@ class TestCropBox(unittest.TestCase):
 
 
 class TestBatchSizeFromHardware(unittest.TestCase):
-    def test_cpu_uses_a_small_fixed_batch(self):
-        cpu = torch.device("cpu")
-        self.assertEqual(infer.resolve_crops_per_forward(cpu), infer.CROP_CPU_PER_FORWARD)
-        self.assertEqual(infer.resolve_crops_per_forward(cpu, upper=2), 2)
+    def test_cpu_is_refused(self):
+        with self.assertRaises(ValueError):
+            infer.resolve_crops_per_forward(torch.device("cpu"))
 
     def test_cuda_batch_follows_free_memory_in_powers_of_two(self):
         cuda = torch.device("cuda")
@@ -138,11 +137,11 @@ class TestScoreCrops(unittest.TestCase):
         self.assertEqual(model.calls[:3], [8, 4, 2])
         self.assertLessEqual(max(model.calls[3:]), 2)
 
-    def test_single_crop_out_of_memory_falls_back_to_cpu(self):
+    def test_single_crop_out_of_memory_fails_with_no_cpu_fallback(self):
         model, tile, boxes = StubCropModel(oom_single_calls=1), _tile(), _boxes(2)
-        out = infer.score_crops(model, tile, boxes, self.cpu, crops_per_forward=1)
-        self.assertEqual(out.shape, (2, N_CLASSES))
-        self.assertIn("cpu", model.device_moves)
+        with self.assertRaises(RuntimeError):
+            infer.score_crops(model, tile, boxes, self.cpu, crops_per_forward=1)
+        self.assertNotIn("cpu", model.device_moves)
 
 
 def _square(col0, row0, size, transform):
@@ -205,7 +204,8 @@ class TestRegionRunner(unittest.TestCase):
         patches = [
             mock.patch.object(region, "WORKDIR", self.tmp.name),
             mock.patch.object(region, "build_dtf_model", return_value=(model, True)),
-            mock.patch.object(region, "resolve_device", return_value=torch.device("cpu")),
+            mock.patch.object(region, "resolve_device", return_value=torch.device("cuda")),
+            mock.patch.object(infer.torch.cuda, "mem_get_info", return_value=(100 * 1024**3, 0)),
             mock.patch.dict(os.environ, {"HASTE_REGION_PREFETCH_UNITS": prefetch}),
         ]
         if score_crops is not None:
@@ -246,7 +246,7 @@ class TestRegionRunner(unittest.TestCase):
             return np.full((len(boxes), N_CLASSES), 0.2)
 
         self.run_region(StubCropModel(), score_crops=fake)
-        self.assertEqual(set(sizes), {infer.CROP_CPU_PER_FORWARD})  # CPU rule
+        self.assertEqual(set(sizes), {infer.CROP_MAX_PER_FORWARD})  # 100 GiB free: capped at the max
         sizes.clear()
         self.run_region(StubCropModel(), score_crops=fake, masks_per_forward=2)
         self.assertEqual(set(sizes), {2})

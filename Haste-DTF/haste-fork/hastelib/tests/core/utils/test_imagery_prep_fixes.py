@@ -250,7 +250,6 @@ class TestMapEndpoints(unittest.TestCase):
         from hastegeo.core.utils import assessment_store
 
         conn, cur = _conn()
-        assessment_store._REVIEW_SCHEMA_READY = True
         cur.fetchall.return_value = [(
             "b", 2, "n", 0.8, "completed", False,
             json.dumps({"type": "Point", "coordinates": [0, 0]}),
@@ -268,7 +267,6 @@ class TestMapEndpoints(unittest.TestCase):
         from hastegeo.core.utils import assessment_store
 
         conn, cur = _conn()
-        assessment_store._REVIEW_SCHEMA_READY = True
         cur.fetchall.return_value = []
         assessment_store.get_assessment_map_data("ast-1", bbox=(0, 0, 1, 1), zoom=10, conn=conn)
         sql, params = cur.execute.call_args.args
@@ -279,7 +277,6 @@ class TestMapEndpoints(unittest.TestCase):
         from hastegeo.core.utils import assessment_store
 
         conn, cur = _conn()
-        assessment_store._REVIEW_SCHEMA_READY = True
         cur.fetchall.return_value = [("ast-1", "n", None, 1, "x", 0.5, "completed", "u",
                                       "rejected", "me", None)]
         h = assessment_store.get_building_history("L", "b", conn=conn)

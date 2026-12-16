@@ -3,19 +3,19 @@
 
 """End-to-end test of the large-AOI assessment against a real PostGIS.
 
-Runs the real SQL (db/migrations/0000-0002), the real orchestrator state
+Runs the real schema (db/schema.sql), the real orchestrator state
 machine and the real ``damage_triage_region_infer.run_batch_inference``
 on a synthetic projected (UTM) GeoTIFF. Only three things are faked: the
 queue, the task runner (executes the batch in-process instead of in a
 container) and the model forward pass (deterministic probabilities, so no
 checkpoint is needed).
 
-Skipped unless a disposable PostGIS with the migrations applied is
+Skipped unless a disposable PostGIS with the schema applied is
 reachable through HASTE_TEST_POSTGRES_* variables, e.g.:
 
     docker run -d --rm --name haste-aoi-test-pg -p 55432:5432 \\
       -e POSTGRES_USER=haste -e POSTGRES_PASSWORD=haste-test -e POSTGRES_DB=haste \\
-      -v "$PWD/../db/migrations:/docker-entrypoint-initdb.d:ro" postgis/postgis:16-3.4
+      -v "$PWD/../db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro" postgis/postgis:16-3.4
     HASTE_TEST_POSTGRES_HOST=localhost HASTE_TEST_POSTGRES_PORT=55432 \\
       HASTE_TEST_POSTGRES_PASSWORD=haste-test PYTHONPATH=src pytest \\
       tests/core/test_aoi_assessment_integration.py
@@ -169,7 +169,7 @@ class TestAoiAssessmentEndToEnd(unittest.TestCase):
         conn = get_connection()
         with conn.cursor() as cur:
             cur.execute(
-                "TRUNCATE hg_damage_assessments, hg_prediction_evidence, hg_unit_buildings, "
+                "TRUNCATE hg_damage_results, hg_damage_assessments, hg_prediction_evidence, hg_unit_buildings, "
                 "hg_processing_units, hg_batches, hg_assessments, hg_imagery, hg_buildings"
             )
         conn.commit()
@@ -288,8 +288,24 @@ class TestAoiAssessmentEndToEnd(unittest.TestCase):
         conn.close()
         return rows
 
+    def _output(self, assessment_id):
+        from hastegeo.core.utils.postgis_connect import get_connection
+
+        conn = get_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT building_id, image_layer_id, damage_class, damage_class_name, "
+                "confidence, geometry, created_at, updated_at "
+                "FROM hg_damage_results WHERE assessment_id = %s",
+                (assessment_id,),
+            )
+            rows = {r[0]: r[1:] for r in cur.fetchall()}
+        conn.close()
+        return rows
+
     def test_full_assessment(self):
         from hastegeo.core.utils import assessment_store
+        from shapely.geometry import shape
 
         self._create("ast-0001")
         ast = self._run("ast-0001")
@@ -313,6 +329,25 @@ class TestAoiAssessmentEndToEnd(unittest.TestCase):
         # nodata is never reported as Undamaged
         self.assertEqual(rows["nodata"][:3], (None, None, "insufficient_data"))
 
+        # the output table: one row per scored building (not "nodata"), with
+        # exactly the footprint as a GeoJSON geometry
+        out = self._output("ast-0001")
+        self.assertEqual(set(out), {"inside", "straddle", "boundary"})
+        for b_id, (layer, cls, name, conf, geom, created, updated) in out.items():
+            self.assertEqual(layer, LAYER)
+            self.assertEqual((cls, name), (CLASS_FOR_TEST, "Total Roof Damage"))
+            self.assertTrue(0.0 <= conf <= 1.0)
+            self.assertEqual(geom["type"], "Polygon")
+            self.assertTrue(shape(geom).equals_exact(self.buildings[b_id], 1e-9))
+            self.assertEqual(created, updated)
+        # aggregating again updates the rows in place and keeps created_at
+        assessment_store.write_damage_results("ast-0001")
+        again = self._output("ast-0001")
+        self.assertEqual(set(again), set(out))
+        for b_id in out:
+            self.assertEqual(again[b_id][:6], out[b_id][:6])
+            self.assertGreater(again[b_id][6], out[b_id][6])
+
         # the straddling building was also scored whole from a centred window
         evidence = [e for e in assessment_store.get_evidence("ast-0001") if e["building_id"] == "straddle"]
         self.assertGreaterEqual(len(evidence), 2)
@@ -327,6 +362,7 @@ class TestAoiAssessmentEndToEnd(unittest.TestCase):
         self._create("ast-0002")
         self._run("ast-0002")
         self.assertEqual(self._results("ast-0001"), rows)
+        self.assertEqual(set(self._output("ast-0002")), {"inside", "straddle", "boundary"})
         history = assessment_store.get_building_history(LAYER, "inside")
         self.assertEqual({h["assessment_id"] for h in history}, {"ast-0001", "ast-0002"})
 

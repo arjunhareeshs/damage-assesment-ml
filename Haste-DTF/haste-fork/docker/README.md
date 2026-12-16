@@ -120,7 +120,7 @@
 
 - **CPU:** 8 cores
 - **RAM:** 32 GB
-- **GPU:** None (CPU-only mode — training will be slow but functional)
+- **GPU:** NVIDIA GPU with CUDA 12 drivers and Docker's `nvidia` runtime (required: damage triage has no CPU mode)
 - **Storage:** 100 GB SSD
 
 ### Recommended (Production Training)
@@ -309,7 +309,7 @@ the CUDA build of torch/torchvision but without the `nvidia/*` libraries
 (`TORCH_VARIANT=host`). At run time LocalRunner mounts the host's pip
 `site-packages/nvidia` folder (`HASTE_HOST_CUDA_DIR`) read-only into GPU tasks
 and asks Docker for the GPU (`HASTE_ENABLE_GPU=1`). If the GPU can't be
-attached, the task is rerun on CPU.
+attached, the task fails: damage triage is GPU-only and never falls back to CPU.
 
 Settings (in `docker/.env`, written by `build.sh`):
 
@@ -317,20 +317,16 @@ Settings (in `docker/.env`, written by `build.sh`):
 |----------|---------|---------|
 | `HASTE_HOST_CUDA_DIR` | none (required for GPU) | Host folder with the CUDA 12 runtime libraries |
 | `HASTE_ENABLE_GPU` | `1` | Request a GPU for GPU task images |
-| `HASTE_TORCH_VARIANT` | `host` | How `haste-training`'s torch is built (`host` or `cpu`) |
 | `HASTE_GPU_IMAGES` | `haste-training` | Task images that get the GPU |
 | `HASTE_GPU_DEVICES` | `all` | Which GPUs, e.g. `0` |
 
-On a machine without a GPU, `./build.sh --cpu` (or the auto mode) writes
-`HASTE_TORCH_VARIANT=cpu` and `HASTE_ENABLE_GPU=0`, and the same compose file
-gives a CPU-only stack. Those two must always change together. A
-`haste-training` built for `host` cannot import torch without the CUDA mount.
+A machine without a usable GPU cannot run damage triage: `./build.sh` stops
+with an error instead of building a CPU stack.
 
 | Command | Mode |
 |---------|------|
-| `./build.sh` | auto: GPU if this machine has a GPU, Docker's `nvidia` runtime and CUDA 12 libraries; else CPU |
-| `./build.sh --gpu` | force GPU |
-| `./build.sh --cpu` | force CPU |
+| `./build.sh` | GPU build (needs a GPU, Docker's `nvidia` runtime and CUDA 12 libraries) |
+| `./build.sh --gpu` | same |
 
 `build.sh` also saves `DOCKER_GID`, retries failed downloads, and smoke-tests
 every image (in GPU mode it runs a matmul and a conv on the GPU).

@@ -44,7 +44,7 @@ _HOST_CUDA_TARGET = "/opt/host-cuda/nvidia"
 
 
 # Images whose tasks run torch models and so get the GPU (and the host CUDA
-# mount). Everything else (imagery prep, zipping) runs on CPU only.
+# mount) and are GPU-only. Everything else (imagery prep, zipping) needs no GPU.
 _GPU_IMAGES_ENV = "HASTE_GPU_IMAGES"
 _DEFAULT_GPU_IMAGES = "haste-training"
 
@@ -588,11 +588,19 @@ class LocalRunner(BaseRunner):
             # containers are siblings started through the host's Docker daemon.
             use_gpu = _gpu_enabled() and _image_wants_gpu(container_image)
             if _image_wants_gpu(container_image):
+                if not use_gpu:
+                    # Damage triage is GPU-only: never start the model image
+                    # without a GPU.
+                    raise RuntimeError(
+                        f"{container_image} runs the damage-triage model, which "
+                        "needs a GPU, but HASTE_ENABLE_GPU is off. Set "
+                        "HASTE_ENABLE_GPU=1 (./build.sh does this on a GPU host)."
+                    )
                 volumes.update(_host_cuda_volume(self.logger))
             self.logger.info(
                 "[PIPELINE-TRACE] GPU for %s: %s",
                 container_image,
-                "requested" if use_gpu else "no (CPU task)",
+                "required (GPU only)" if use_gpu else "no (CPU task)",
             )
 
             self.logger.info(
@@ -801,10 +809,12 @@ class LocalRunner(BaseRunner):
                             f"[PIPELINE-TRACE] GPU device request configured: {request_kwargs}"
                         )
                     except Exception as gpu_err:
-                        device_requests = None
                         self.logger.error(
-                            f"Failed to configure GPU device request, continuing without GPU: {gpu_err}"
+                            f"Failed to configure GPU device request: {gpu_err}"
                         )
+                        raise RuntimeError(
+                            f"Could not configure the GPU for the damage-triage task: {gpu_err}"
+                        ) from gpu_err
 
                 run_kwargs = dict(
                     command=container_command,
@@ -828,21 +838,13 @@ class LocalRunner(BaseRunner):
                         **run_kwargs,
                     )
                 except docker.errors.APIError as run_err:
-                    # "Use the GPU when the system has one": if the daemon
-                    # cannot attach a GPU (no NVIDIA runtime, no device,
-                    # driver busy) run the task on CPU instead of failing it.
-                    # The workflows pick cuda/cpu themselves (DTF_DEVICE=auto).
-                    if not device_requests or not _is_gpu_attach_error(
-                        run_err
-                    ):
-                        raise
-                    self.logger.warning(
-                        "GPU could not be attached (%s); running task on CPU",
-                        run_err,
-                    )
-                    container = self.docker_client.containers.run(
-                        container_image, device_requests=None, **run_kwargs
-                    )
+                    if device_requests and _is_gpu_attach_error(run_err):
+                        raise RuntimeError(
+                            "The GPU could not be attached to the damage-triage "
+                            f"task ({run_err}). There is no CPU fallback: fix "
+                            "the NVIDIA runtime / driver and retry."
+                        ) from run_err
+                    raise
 
                 # Stream container logs to disk for parity with Azure Batch outputs
                 try:

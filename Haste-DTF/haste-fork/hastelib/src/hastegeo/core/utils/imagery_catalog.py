@@ -33,40 +33,6 @@ from .postgis_connect import get_connection
 logger = logging.getLogger(__name__)
 
 
-_COLUMNS_READY = False
-
-
-def _ensure_columns(cursor) -> None:
-    """Add the imagery-update columns (migration 0006) when missing.
-
-    Existing databases never re-run init scripts, so without this the
-    ``active`` filter below would fail on them. Idempotent and cheap.
-    """
-    global _COLUMNS_READY
-    if _COLUMNS_READY:
-        return
-    cursor.execute(
-        "ALTER TABLE hg_imagery ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE"
-    )
-    cursor.execute("ALTER TABLE hg_imagery ADD COLUMN IF NOT EXISTS retired_at TIMESTAMPTZ")
-    # Migration 0008: footprints are valid-data outlines, which can be
-    # MultiPolygons (disjoint imaged areas), not only Polygons.
-    cursor.execute(
-        "SELECT type FROM geometry_columns "
-        "WHERE f_table_name = 'hg_imagery' AND f_geometry_column = 'footprint'"
-    )
-    row = cursor.fetchone()
-    if row and str(row[0]).upper() == "POLYGON":
-        cursor.execute(
-            "ALTER TABLE hg_imagery ALTER COLUMN footprint "
-            "TYPE geometry(Geometry, 4326) USING footprint"
-        )
-    # Commit here: read-only callers never commit, and a rolled-back ALTER
-    # would leave the flag set with the columns missing.
-    cursor.connection.commit()
-    _COLUMNS_READY = True
-
-
 def describe_raster(local_path: str) -> Dict[str, Any]:
     """Header-only description of a GeoTIFF for the imagery catalogue.
 
@@ -141,7 +107,6 @@ def register_imagery_record(
     connection = conn or get_connection()
     try:
         with connection.cursor() as cursor:
-            _ensure_columns(cursor)
             cursor.execute(
                 """
                 INSERT INTO hg_imagery (
@@ -256,7 +221,6 @@ def imagery_for_aoi(
     connection = conn or get_connection()
     try:
         with connection.cursor() as cursor:
-            _ensure_columns(cursor)
             cursor.execute(
                 """
                 SELECT
@@ -317,7 +281,6 @@ def deactivate_layer_imagery(
     connection = conn or get_connection()
     try:
         with connection.cursor() as cursor:
-            _ensure_columns(cursor)
             cursor.execute(
                 """
                 UPDATE hg_imagery

@@ -215,8 +215,22 @@ class TestResolveDevice(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 resolve_device()
 
-    def test_auto_falls_back_to_cpu(self):
+    def test_auto_without_a_gpu_fails_instead_of_using_cpu(self):
         with mock.patch.dict(os.environ, {"DTF_DEVICE": "auto"}), mock.patch(
             "torch.cuda.is_available", return_value=False
         ):
-            self.assertEqual(resolve_device().type, "cpu")
+            with self.assertRaises(RuntimeError):
+                resolve_device()
+
+    def test_cpu_is_rejected_even_when_a_gpu_exists(self):
+        with mock.patch.dict(os.environ, {"DTF_DEVICE": "cpu"}), mock.patch(
+            "torch.cuda.is_available", return_value=True
+        ):
+            with self.assertRaises(RuntimeError):
+                resolve_device()
+
+    def test_auto_picks_cuda_when_available(self):
+        with mock.patch.dict(os.environ, {"DTF_DEVICE": "auto"}), mock.patch(
+            "torch.cuda.is_available", return_value=True
+        ), mock.patch("torch.cuda.get_device_name", return_value="stub"):
+            self.assertEqual(resolve_device().type, "cuda")

@@ -1,8 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 //
-// AOI-scoped DamageTriageFormer (Option B, AOI-scoped —
-// docs/OptionB_AOI_Integration_Plan.md Module 6.7). Shown when an analyst
+// AOI-scoped DamageTriageFormer review panel. Shown when an analyst
 // clicks a building on the Visualizer's AOI-predictions vector layer
 // (Visualizer.jsx's dtfAoiPredictionsLayer). Displays the evidence behind
 // one prediction — Building ID, original crop, damage mask, class,

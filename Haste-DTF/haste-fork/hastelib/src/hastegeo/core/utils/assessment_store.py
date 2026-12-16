@@ -241,6 +241,49 @@ def update_assessment_status(
             connection.close()
 
 
+def claim_stale_assessments(
+    stale_seconds: int, limit: int = 100, conn=None
+) -> List[str]:
+    """Return the ids of non-terminal assessments not updated for
+    ``stale_seconds``, and touch their ``updated_at``.
+
+    Used by the sweeper to re-enqueue runs whose queue message was lost (a
+    worker killed between dequeue and its next status write, or an enqueue
+    that failed after the status was set). Touching ``updated_at`` in the
+    same statement means each stalled run is re-sent at most once per
+    ``stale_seconds``, even with several sweepers.
+    """
+    owns_conn = conn is None
+    connection = conn or get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE hg_assessments
+                SET updated_at = NOW()
+                WHERE assessment_id IN (
+                    SELECT assessment_id FROM hg_assessments
+                    WHERE status <> ALL(%s)
+                      AND updated_at < NOW() - make_interval(secs => %s)
+                    ORDER BY updated_at
+                    LIMIT %s
+                    FOR UPDATE SKIP LOCKED
+                )
+                RETURNING assessment_id
+                """,
+                (list(TERMINAL_STATUSES), stale_seconds, limit),
+            )
+            ids = [r[0] for r in cursor.fetchall()]
+        connection.commit()
+        return ids
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        if owns_conn:
+            connection.close()
+
+
 def update_assessment_counts(
     assessment_id: str,
     eligible_buildings: Optional[int] = None,
@@ -693,8 +736,9 @@ def update_batch_status(
 ) -> bool:
     """Set a batch's status (and optionally its runner ids / error).
 
-    Leaving ``running`` clears the lease. ``failed`` also marks the batch's
-    not-yet-completed units failed; ``completed`` is applied per unit by
+    Leaving ``running`` clears the lease. ``failed`` and ``skipped`` also
+    give the batch's not-yet-completed units that status; ``completed`` is
+    applied per unit by
     ``apply_unit_results`` instead, because a completed batch can still
     contain individually failed units.
     """
@@ -717,14 +761,14 @@ def update_batch_status(
                 (status, error, runner_job_id, runner_task_id, status, batch_id),
             )
             updated = cursor.rowcount > 0
-            if status == "failed":
+            if status in ("failed", "skipped"):
                 cursor.execute(
                     """
                     UPDATE hg_processing_units
-                    SET status = 'failed', error = COALESCE(%s, error)
+                    SET status = %s, error = COALESCE(%s, error)
                     WHERE batch_id = %s AND status <> 'completed'
                     """,
-                    (error, batch_id),
+                    (status, error, batch_id),
                 )
         connection.commit()
         return updated
@@ -1175,29 +1219,6 @@ get_prediction_evidence = get_evidence
 
 
 REVIEW_STATUSES = ("unclassified", "pending_review", "accepted", "rejected")
-_REVIEW_SCHEMA_READY = False
-
-
-def ensure_review_schema(connection) -> None:
-    """Apply migration 0007 if it has not run (existing volumes skip init)."""
-    global _REVIEW_SCHEMA_READY
-    if _REVIEW_SCHEMA_READY:
-        return
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "ALTER TABLE hg_damage_assessments ADD COLUMN IF NOT EXISTS "
-            "review_status TEXT NOT NULL DEFAULT 'pending_review'"
-        )
-        cursor.execute(
-            "ALTER TABLE hg_damage_assessments ADD COLUMN IF NOT EXISTS reviewed_by TEXT"
-        )
-        cursor.execute(
-            "ALTER TABLE hg_damage_assessments ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ"
-        )
-    connection.commit()
-    _REVIEW_SCHEMA_READY = True
-
-
 def initial_review_status(result_status: str, require_review: bool) -> str:
     """Review state a fresh result starts in.
 
@@ -1237,7 +1258,6 @@ def review_buildings(
     owns_conn = conn is None
     connection = conn or get_connection()
     try:
-        ensure_review_schema(connection)
         with connection.cursor() as cursor:
             where = ["d.image_layer_id = %s", "d.result_status = 'completed'"]
             params: List[Any] = [image_layer_id]
@@ -1315,7 +1335,6 @@ def upsert_damage_assessments(assessment_id_or_results, results_or_conn=None, co
     owns_conn = conn is None
     connection = conn or get_connection()
     try:
-        ensure_review_schema(connection)
         with connection.cursor() as cursor:
             cursor.executemany(
                 """
@@ -1374,6 +1393,52 @@ def upsert_damage_assessments(assessment_id_or_results, results_or_conn=None, co
             count = len(results)
         connection.commit()
         return count
+    finally:
+        if owns_conn:
+            connection.close()
+
+
+def write_damage_results(assessment_id: str, conn=None) -> int:
+    """Store the run's output rows in ``hg_damage_results``.
+
+    One set-based statement: every building of the run that got a damage
+    class, with its footprint as a GeoJSON geometry. Re-running for the same
+    assessment updates the rows (``updated_at``) and keeps ``created_at``.
+    Returns the number of rows written.
+    """
+    owns_conn = conn is None
+    connection = conn or get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO hg_damage_results (
+                    assessment_id, building_id, image_layer_id,
+                    damage_class, damage_class_name, confidence, geometry
+                )
+                SELECT d.assessment_id, d.building_id, d.image_layer_id,
+                       d.damage_class, d.damage_class_name, d.confidence,
+                       ST_AsGeoJSON(b.geometry)::jsonb
+                FROM hg_damage_assessments d
+                JOIN hg_buildings b
+                  ON b.image_layer_id = d.image_layer_id
+                 AND b.building_id = d.building_id
+                WHERE d.assessment_id = %s AND d.damage_class IS NOT NULL
+                ON CONFLICT (assessment_id, building_id) DO UPDATE
+                SET damage_class = EXCLUDED.damage_class,
+                    damage_class_name = EXCLUDED.damage_class_name,
+                    confidence = EXCLUDED.confidence,
+                    geometry = EXCLUDED.geometry,
+                    updated_at = NOW()
+                """,
+                (assessment_id,),
+            )
+            count = cursor.rowcount
+        connection.commit()
+        return count
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         if owns_conn:
             connection.close()
@@ -1507,7 +1572,6 @@ def get_assessment_map_data(
     owns_conn = conn is None
     connection = conn or get_connection()
     try:
-        ensure_review_schema(connection)
         with connection.cursor() as cursor:
             where_clauses = ["d.assessment_id = %s"]
             params: List[Any] = [assessment_id]
@@ -1625,7 +1689,6 @@ def get_building_history(image_layer_id: str, building_id: str, conn=None) -> Li
     owns_conn = conn is None
     connection = conn or get_connection()
     try:
-        ensure_review_schema(connection)
         with connection.cursor() as cursor:
             cursor.execute(
                 """

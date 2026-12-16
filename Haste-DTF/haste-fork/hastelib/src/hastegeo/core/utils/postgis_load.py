@@ -10,9 +10,8 @@ GeoPackage. Idempotent: re-running imagery prep (e.g. after a
 footprints re-upload) replaces this layer's rows rather than
 duplicating them, and re-loading the same file twice is a no-op change.
 
-See ``db/migrations/0001_hg_buildings.sql`` for the table schema and
-``docs/OptionB_AOI_Integration_Plan.md`` Module 2 for why this table
-exists: ``hastegeo.core.utils.postgis_query.buildings_in_aoi`` runs a
+See ``db/schema.sql`` for the table schema. Why this table exists:
+``hastegeo.core.utils.postgis_query.buildings_in_aoi`` runs a
 live ``ST_Intersects`` query against it for every AOI an analyst draws,
 instead of re-reading and re-clipping the full footprints GeoPackage
 (potentially millions of rows) on every draw.
@@ -39,15 +38,6 @@ logger = logging.getLogger(__name__)
 
 LOAD_CHUNK = int(os.getenv("HASTE_FOOTPRINT_LOAD_CHUNK", "50000"))
 _MISSING_IDS = ("", "none", "nan", "null")
-
-
-def _ensure_building_columns(cursor) -> None:
-    for ddl in (
-        "ALTER TABLE hg_buildings ADD COLUMN IF NOT EXISTS imagery_updated_at TIMESTAMPTZ",
-        "ALTER TABLE hg_buildings ADD COLUMN IF NOT EXISTS footprint_source TEXT",
-        "ALTER TABLE hg_buildings ADD COLUMN IF NOT EXISTS footprint_version TEXT",
-    ):
-        cursor.execute(ddl)
 
 
 def _footprint_rows(
@@ -138,7 +128,6 @@ def load_footprints_into_postgis(
     connection = conn or get_connection()
     try:
         with connection.cursor() as cursor:
-            _ensure_building_columns(cursor)
             cursor.execute(
                 "CREATE TEMP TABLE _hg_fp_stage (building_id TEXT PRIMARY KEY, "
                 "geometry geometry(Geometry, 4326), subtype TEXT, class TEXT) "
@@ -427,9 +416,6 @@ def mark_imagery_updated(image_layer_id: str, area_geojson: dict, conn=None) -> 
     connection = conn or get_connection()
     try:
         with connection.cursor() as cursor:
-            cursor.execute(
-                "ALTER TABLE hg_buildings ADD COLUMN IF NOT EXISTS imagery_updated_at TIMESTAMPTZ"
-            )
             cursor.execute(
                 """
                 UPDATE hg_buildings

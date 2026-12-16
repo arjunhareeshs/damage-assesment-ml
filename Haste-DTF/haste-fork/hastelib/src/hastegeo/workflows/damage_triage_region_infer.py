@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+import math
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +31,7 @@ import rasterio
 import rasterio.features
 import rasterio.windows
 from rasterio.enums import Resampling
+from affine import Affine
 import torch
 from shapely.geometry import shape
 from shapely.wkt import loads as wkt_loads
@@ -72,6 +74,56 @@ def log_progress(message: str) -> None:
     log_file = os.path.join(LOG_DIR, "region_infer_progress.log")
     with open(log_file, "a", encoding="utf-8") as f:
         f.write(f"{datetime.now(timezone.utc).isoformat()}|{message}\n")
+
+
+def footprint_window_mask(geom, tile_transform, size: int):
+    """Rasterise one footprint (``all_touched``) inside its own bounding window.
+
+    Returns ``(row0, col0, mask)`` where ``mask`` is the footprint's pixels in
+    the ``size`` x ``size`` tile, cut down to the footprint's bounding window
+    (padded by two pixels; the whole tile for a footprint with holes), or ``None`` when the footprint misses the tile.
+    Pixel-for-pixel equal to ``geometry_mask`` over the whole tile, but costs
+    a few hundred pixels per building instead of a million.
+    """
+    # GDAL's all-touched edge walk can light pixels a few pixels outside the
+    # bounds of a polygon with holes; keep those on the exact full-tile path.
+    has_holes = any(len(getattr(p, "interiors", ())) for p in getattr(geom, "geoms", [geom]))
+    inv = ~tile_transform
+    x0, y0, x1, y1 = geom.bounds
+    corners = [inv * (x, y) for x in (x0, x1) for y in (y0, y1)]
+    cols = [c[0] for c in corners]
+    rows = [c[1] for c in corners]
+    pad = 2
+    c0 = max(0, math.floor(min(cols)) - pad)
+    c1 = min(size, math.ceil(max(cols)) + pad + 1)
+    r0 = max(0, math.floor(min(rows)) - pad)
+    r1 = min(size, math.ceil(max(rows)) + pad + 1)
+    if has_holes:
+        c0, r0, c1, r1 = 0, 0, size, size
+    if c1 <= c0 or r1 <= r0:
+        return None
+    mask = rasterio.features.geometry_mask(
+        [geom],
+        out_shape=(r1 - r0, c1 - c0),
+        transform=tile_transform * Affine.translation(c0, r0),
+        all_touched=True,
+        invert=True,
+    )
+    return r0, c0, mask
+
+
+def crop_box_from_window_mask(mask, row0, col0, width, height, margin):
+    """``crop_box_from_mask`` for a mask that is a window of the tile."""
+    rows = np.flatnonzero(mask.any(axis=1))
+    cols = np.flatnonzero(mask.any(axis=0))
+    if rows.size == 0 or cols.size == 0:
+        return None
+    return (
+        max(0, int(cols[0]) + col0 - margin),
+        max(0, int(rows[0]) + row0 - margin),
+        min(width, int(cols[-1]) + col0 + 1 + margin),
+        min(height, int(rows[-1]) + row0 + 1 + margin),
+    )
 
 
 def parse_geometry(geom_val: Any):
@@ -238,19 +290,20 @@ def run_batch_inference(config: Dict[str, Any]) -> Dict[str, Any]:
             geom = _reproject_geometry(parse_geometry(b["geometry"]), raster.crs)
 
             # Binary instance mask; all_touched matches the whole-layer and
-            # AOI workflows' rasterization.
-            mask_bool = rasterio.features.geometry_mask(
-                [geom],
-                out_shape=(DTF_IM_SIZE, DTF_IM_SIZE),
-                transform=tile_transform,
-                all_touched=True,
-                invert=True,
-            )
-            mask_sum = int(mask_bool.sum())
+            # AOI workflows' rasterization. Only the footprint's bounding
+            # window is rasterised, not the whole 1024x1024 tile.
+            fp = footprint_window_mask(geom, tile_transform, DTF_IM_SIZE)
+            if fp is None:
+                continue
+            r0, c0, win_mask = fp
+            mask_sum = int(win_mask.sum())
             if mask_sum == 0 or (crop_mode and mask_sum < spec.min_footprint_px):
                 continue
 
-            valid_frac = float((mask_bool & valid_tile_mask).sum() / mask_sum)
+            valid_frac = float(
+                (win_mask & valid_tile_mask[r0 : r0 + win_mask.shape[0], c0 : c0 + win_mask.shape[1]]).sum()
+                / mask_sum
+            )
             if valid_frac < min_valid_fraction:
                 logger.info(
                     "Building %s in unit %s has valid fraction %.2f < %.2f; skipping evidence",
@@ -262,12 +315,16 @@ def run_batch_inference(config: Dict[str, Any]) -> Dict[str, Any]:
                 continue
 
             if crop_mode:
-                box = crop_box_from_mask(mask_bool, w, h, spec.crop_margin_px)
+                box = crop_box_from_window_mask(
+                    win_mask, r0, c0, w, h, spec.crop_margin_px
+                )
                 if box is None:
                     continue
                 items.append(box)
             else:
-                items.append(mask_bool.astype(np.float32))
+                full = np.zeros((DTF_IM_SIZE, DTF_IM_SIZE), dtype=np.float32)
+                full[r0 : r0 + win_mask.shape[0], c0 : c0 + win_mask.shape[1]] = win_mask
+                items.append(full)
             bldg_meta.append({
                 "building_id": b_id,
                 "coverage_fraction": cov_frac,

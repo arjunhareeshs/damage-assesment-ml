@@ -1,8 +1,7 @@
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
 //
-// AOI-scoped DamageTriageFormer (Option B, AOI-scoped —
-// docs/OptionB_AOI_Integration_Plan.md Module 5). A small status readout,
+// AOI-scoped DamageTriageFormer AOI drawing. A small status readout,
 // rendered inside LabelingToolRightPanel's existing panel, showing whether
 // an AOI has been drawn and offering a way to clear it.
 //

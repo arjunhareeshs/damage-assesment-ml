@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 from hastegeo.core.utils.assessment_store import (
     claim_next_batch,
+    claim_stale_assessments,
     complete_batch,
     create_assessment,
     expire_leases,
@@ -14,6 +15,7 @@ from hastegeo.core.utils.assessment_store import (
     get_assessment_statistics,
     insert_processing_units,
     update_assessment_status,
+    update_batch_status,
     upsert_damage_assessments,
     upsert_prediction_evidence,
 )
@@ -151,6 +153,27 @@ class TestAssessmentStore(unittest.TestCase):
         self.assertEqual(stats["class_counts"]["Partial Roof Damage"], 20)
         self.assertEqual(stats["status_counts"]["completed"], 70)
         self.assertEqual(stats["status_counts"]["insufficient_data"], 5)
+
+    def test_claim_stale_assessments_returns_ids_and_skips_terminal(self):
+        conn, cursor = _mock_connection()
+        cursor.fetchall.return_value = [("ast-1",), ("ast-2",)]
+        ids = claim_stale_assessments(1800, conn=conn)
+        self.assertEqual(ids, ["ast-1", "ast-2"])
+        sql, params = cursor.execute.call_args[0]
+        self.assertIn("SET updated_at = NOW()", sql)
+        self.assertIn("completed", params[0])
+        self.assertIn("cancelled", params[0])
+        self.assertNotIn("cancelling", params[0])
+        self.assertEqual(params[1], 1800)
+        conn.commit.assert_called_once()
+
+    def test_skipped_batch_cascades_to_units(self):
+        conn, cursor = _mock_connection()
+        cursor.rowcount = 1
+        update_batch_status("b-1", "skipped", error="assessment cancelled", conn=conn)
+        unit_sql, unit_params = cursor.execute.call_args_list[1][0]
+        self.assertIn("UPDATE hg_processing_units", unit_sql)
+        self.assertEqual(unit_params, ("skipped", "assessment cancelled", "b-1"))
 
 
 if __name__ == "__main__":

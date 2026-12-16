@@ -123,7 +123,6 @@ class TestReviewRules(unittest.TestCase):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
         cur.fetchall.return_value = [("ast-1", "b1"), ("ast-1", "b2")]
-        store._REVIEW_SCHEMA_READY = True
         n = store.review_buildings(
             "L", ["b1", "b2"], "accepted", assessment_id="ast-1",
             reviewed_by="me", conn=conn,
@@ -138,7 +137,6 @@ class TestReviewRules(unittest.TestCase):
         conn = MagicMock()
         cur = conn.cursor.return_value.__enter__.return_value
         cur.fetchall.return_value = []
-        store._REVIEW_SCHEMA_READY = True
         self.assertEqual(
             store.review_buildings("L", ["x"], "rejected", assessment_id="a", conn=conn), 0
         )

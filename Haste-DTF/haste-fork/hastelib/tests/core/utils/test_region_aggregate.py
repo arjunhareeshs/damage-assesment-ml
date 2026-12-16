@@ -70,6 +70,30 @@ class TestRegionAggregate(unittest.TestCase):
         self.assertIsNone(res[0]["damage_percentage"])
         self.assertEqual(res[0]["damage_class_name"], DTF_CATEGORIES[2])
 
+    def test_out_of_range_class_is_dropped_not_written(self):
+        evs = [
+            # wins on coverage but its class names no category
+            {"building_id": "b1", "unit_id": "u1", "class": 7, "confidence": 0.99, "coverage_fraction": 1.0},
+            {"building_id": "b1", "unit_id": "u2", "class": 1, "confidence": 0.6, "coverage_fraction": 0.5},
+            {"building_id": "b2", "unit_id": "u3", "class": -1, "confidence": 0.9, "coverage_fraction": 1.0},
+        ]
+        res = {r["building_id"]: r for r in aggregate(evs, [{"building_id": "b1"}, {"building_id": "b2"}])}
+        self.assertEqual(res["b1"]["damage_class"], 1)
+        self.assertEqual(res["b1"]["winning_unit_id"], "u2")
+        # only invalid evidence: treated like no evidence, so no class reaches hg_damage_results
+        self.assertIsNone(res["b2"]["damage_class"])
+        self.assertEqual(res["b2"]["result_status"], BuildingResultStatus.INSUFFICIENT_DATA.value)
+
+    def test_none_config_and_evidence_values_do_not_raise(self):
+        ev = {"building_id": "b1", "unit_id": "u1", "class": 2, "confidence": 0.9,
+              "coverage_fraction": None, "valid_pixel_fraction": None}
+        res = aggregate(
+            [ev], [{"building_id": "b1", "aoi_overlap_fraction": None}],
+            config={"min_valid_pixel_fraction": None, "uncertain_confidence_threshold": None},
+        )
+        self.assertEqual(res[0]["damage_class"], 2)
+        self.assertEqual(res[0]["aoi_overlap_fraction"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

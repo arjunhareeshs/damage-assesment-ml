@@ -85,12 +85,20 @@ export async function apiPost(endpoint, data, isFormData = false) {
 
     const response = await fetch(buildUrl(endpoint), options);
     if (!response.ok) {
-      const message = await response.json();
-      throw new Error(message.error || `HTTP error! status: ${response.status}`);
+      // Some endpoints reply with plain text (e.g. "Invalid AOI: ..."), others
+      // with JSON ({"error": ...}); surface whichever the server sent.
+      const text = await response.text();
+      let detail = text;
+      try {
+        detail = JSON.parse(text).error || text;
+      } catch {
+        // not JSON: keep the plain text
+      }
+      throw new Error(detail || `HTTP error! status: ${response.status}`);
     }
     return await response.json();
   } catch (error) {
-    throw new Error("Error uploading chunk.");
+    throw new Error(error.message || "Error uploading chunk.");
   }
 }
 

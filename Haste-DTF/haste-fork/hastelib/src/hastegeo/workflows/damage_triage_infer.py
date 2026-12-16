@@ -14,6 +14,7 @@ the large-AOI workflow imports:
 Used by ``damage_triage_region_infer.py``.
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -122,22 +123,29 @@ DTF_IDX_TO_COLOR = np.array(
 
 
 def resolve_device() -> torch.device:
-    """Inference device from ``DTF_DEVICE`` (default ``auto``).
+    """The inference device: always a CUDA GPU. Damage triage never runs on CPU.
 
-    ``auto`` keeps the historical cuda-if-available behaviour. An explicit
-    ``cuda``/``cuda:N`` refuses to fall back to CPU, so a container started
-    without GPU access fails immediately instead of running for hours on CPU.
+    ``DTF_DEVICE`` may be unset, ``auto``, ``cuda`` or ``cuda:N`` (all mean a
+    CUDA device; ``auto``/unset pick the default one). Anything else, or a
+    container that cannot see a GPU, fails immediately instead of running for
+    hours on the CPU.
     """
-    requested = os.getenv("DTF_DEVICE", "auto")
+    requested = os.getenv("DTF_DEVICE", "auto").strip().lower() or "auto"
     if requested == "auto":
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(requested)
-        if device.type == "cuda" and not torch.cuda.is_available():
-            raise RuntimeError(
-                f"DTF_DEVICE={requested} but torch sees no CUDA device "
-                f"(torch {torch.__version__}, built for CUDA {torch.version.cuda})."
-            )
+        requested = "cuda"
+    if not (requested == "cuda" or requested.startswith("cuda:")):
+        raise RuntimeError(
+            f"DTF_DEVICE={requested!r}: damage triage runs on a CUDA GPU only "
+            "(use 'cuda' or 'cuda:N')."
+        )
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            "Damage triage needs a CUDA GPU but torch sees none "
+            f"(torch {torch.__version__}, built for CUDA {torch.version.cuda}). "
+            "Check the GPU is attached to the container (HASTE_ENABLE_GPU=1, "
+            "HASTE_HOST_CUDA_DIR) and the NVIDIA runtime is installed."
+        )
+    device = torch.device(requested)
     if device.type == "cuda":
         logger.info(
             "Using %s: %s (torch %s, CUDA %s)",
@@ -147,6 +155,33 @@ def resolve_device() -> torch.device:
             torch.version.cuda,
         )
     return device
+
+
+_INIT_FUNCS = (
+    "uniform_", "normal_", "trunc_normal_", "kaiming_uniform_",
+    "kaiming_normal_", "xavier_uniform_", "xavier_normal_", "orthogonal_",
+)
+
+
+@contextlib.contextmanager
+def _skip_weight_init():
+    """Make ``torch.nn.init``'s random initialisers no-ops while a model is built.
+
+    ``GatedDinoCrop`` loads every parameter from the checkpoint with
+    ``load_state_dict(strict=True)``, so randomly initialising a ~300M
+    parameter ViT first is pure waste (about 3 s on every runner start).
+    The built model is bit-identical to one built the slow way: all
+    parameters and persistent buffers are overwritten by the strict load, and
+    non-persistent buffers (rotary tables) are computed, not drawn at random.
+    """
+    saved = {n: getattr(torch.nn.init, n) for n in _INIT_FUNCS if hasattr(torch.nn.init, n)}
+    for n in saved:
+        setattr(torch.nn.init, n, lambda tensor, *a, **k: tensor)
+    try:
+        yield
+    finally:
+        for n, fn in saved.items():
+            setattr(torch.nn.init, n, fn)
 
 
 class GatedDinoCrop(torch.nn.Module):
@@ -166,11 +201,12 @@ class GatedDinoCrop(torch.nn.Module):
         from src.config import BACKBONE  # noqa: E402 (see sys.path above)
 
         # Architecture only: every weight comes from the checkpoint.
-        self.vit = AutoModel.from_config(AutoConfig.from_pretrained(BACKBONE))
-        hidden = self.vit.config.hidden_size
-        self.gate = torch.nn.Linear(hidden, 1)
-        self.leaf = torch.nn.Linear(hidden, len(DTF_CATEGORIES) - 1)
-        self.aux = torch.nn.Linear(hidden, 1)
+        with _skip_weight_init():
+            self.vit = AutoModel.from_config(AutoConfig.from_pretrained(BACKBONE))
+            hidden = self.vit.config.hidden_size
+            self.gate = torch.nn.Linear(hidden, 1)
+            self.leaf = torch.nn.Linear(hidden, len(DTF_CATEGORIES) - 1)
+            self.aux = torch.nn.Linear(hidden, 1)
 
     def forward(self, x):
         cls = self.vit(pixel_values=x).last_hidden_state[:, 0]
@@ -497,7 +533,7 @@ def score_window(
         use_gated: True if model uses gated head, False if severity head.
         tile: (3, H, W) numpy array, uint8 [0..255] or float32.
         masks: (N, H, W) numpy array of binary float masks.
-        device: torch.device ('cuda' or 'cpu').
+        device: torch.device (CUDA).
         normalization: must be 'imagenet' (kept for config compatibility).
         masks_per_forward: Optional maximum masks per forward pass.
 
@@ -550,23 +586,10 @@ def score_window(
                 )
                 continue
             else:
-                logger.warning(
-                    "CUDA OOM at mask chunk size 1; retrying on CPU"
+                raise RuntimeError(
+                    "CUDA out of memory scoring a single mask; the GPU is too "
+                    "small or busy for this window (no CPU fallback)."
                 )
-                orig_device = next(model.parameters()).device
-                model.to("cpu")
-                try:
-                    with torch.inference_mode():
-                        _, damage_out = model(tile_t.cpu(), [masks_t.cpu()])
-                        p = (
-                            decode_gated_predictions(damage_out)
-                            if use_gated
-                            else decode_severity_predictions(damage_out)
-                        )
-                        all_probs.append(p)
-                        idx += current_chunk_size
-                finally:
-                    model.to(orig_device)
 
     return (
         np.vstack(all_probs)
@@ -590,7 +613,6 @@ CROP_VRAM_BUDGET = 0.6
 # from batch 16 up, so a larger batch only costs memory.
 CROP_BYTES_PER_ITEM = 12 * 1024 * 1024
 CROP_MAX_PER_FORWARD = 64
-CROP_CPU_PER_FORWARD = 4
 
 
 def crop_box_from_mask(
@@ -618,14 +640,13 @@ def resolve_crops_per_forward(
 ) -> int:
     """Crops per forward pass, chosen from the hardware that is actually there.
 
-    * CPU: a small fixed batch (a large one only adds latency).
-    * CUDA: as many as fit in ``CROP_VRAM_BUDGET`` of the memory free right
-      now, rounded down to a power of two, between 1 and ``upper``
-      (``HASTE_REGION_MASKS_PER_FORWARD``, default ``CROP_MAX_PER_FORWARD``).
+    As many crops as fit in ``CROP_VRAM_BUDGET`` of the GPU memory free right
+    now, rounded down to a power of two, between 1 and ``upper``
+    (``HASTE_REGION_MASKS_PER_FORWARD``, default ``CROP_MAX_PER_FORWARD``).
     """
     cap = upper if upper and upper > 0 else CROP_MAX_PER_FORWARD
     if device.type != "cuda":
-        return max(1, min(cap, CROP_CPU_PER_FORWARD))
+        raise ValueError(f"Damage triage runs on a CUDA GPU only, got {device}.")
     if free_bytes is None:
         free_bytes = torch.cuda.mem_get_info(device)[0]
     fit = int(free_bytes * CROP_VRAM_BUDGET // CROP_BYTES_PER_ITEM)
@@ -644,8 +665,8 @@ def score_crops(
     model. Returns ``(len(boxes), 5)`` probabilities in ``boxes`` order.
 
     Crops are run ``crops_per_forward`` at a time. On CUDA out-of-memory the
-    chunk is halved and retried, and a single crop that still does not fit is
-    scored on the CPU, so a window is never lost to memory pressure.
+    chunk is halved and retried; a single crop that still does not fit fails the
+    window (there is no CPU fallback).
     """
     import cv2
 
@@ -686,13 +707,8 @@ def score_crops(
                     "CUDA OOM on %d crops; reducing to %d per forward", n, chunk
                 )
                 continue
-            logger.warning("CUDA OOM at 1 crop; scoring it on the CPU")
-            orig_device = next(model.parameters()).device
-            model.to("cpu")
-            try:
-                with torch.inference_mode():
-                    out.append(model(x).numpy())
-                idx += n
-            finally:
-                model.to(orig_device)
+            raise RuntimeError(
+                "CUDA out of memory scoring a single crop; the GPU is too "
+                "small or busy for this window (no CPU fallback)."
+            )
     return np.vstack(out)

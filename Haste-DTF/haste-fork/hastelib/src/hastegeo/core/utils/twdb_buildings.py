@@ -147,9 +147,6 @@ def load_twdb_buildings(
     total = 0
     try:
         with connection.cursor() as cursor:
-            cursor.execute(
-                "ALTER TABLE hg_buildings ADD COLUMN IF NOT EXISTS attributes JSONB"
-            )
             if replace:
                 cursor.execute(
                     "DELETE FROM hg_buildings WHERE image_layer_id = %s",

@@ -8,7 +8,7 @@ Mirrors the connection pattern in
 ``hastegeo.core.data_layer.azure_postgresql_data_layer`` but is kept
 separate: that class owns a generic identifier/data_type/JSONB key-value
 table, while ``hg_buildings`` is a dedicated per-building row table with
-real columns (see ``db/migrations/0001_hg_buildings.sql``) queried with
+real columns (see ``db/schema.sql``) queried with
 ``ST_Intersects``, not looked up by identifier.
 
 Two auth modes, selected by whether ``POSTGRES_PASSWORD`` is set:

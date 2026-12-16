@@ -69,10 +69,9 @@ class TestColors(unittest.TestCase):
 
 class TestPublish(unittest.TestCase):
     def test_only_completed_results_are_published_and_geometry_untouched(self):
-        current_damage._SCHEMA_READY = False
         conn = FakeConn()
         n = current_damage.publish_current_results("ast-1", conn=conn)
-        self.assertIn("ADD COLUMN IF NOT EXISTS last_assessment_id", conn.log[0][0])
+        self.assertEqual(len(conn.log), 1)  # one UPDATE, no schema DDL
         sql, params = conn.log[-1]
         self.assertEqual(n, 7)
         self.assertEqual(params, ("ast-1", "completed"))
@@ -80,7 +79,7 @@ class TestPublish(unittest.TestCase):
         self.assertNotIn("geometry", set_clause)
         self.assertIn("d.result_status = %s", sql)
         self.assertIn("b.updated_at <= d.updated_at", sql)
-        self.assertEqual(conn.commits, 2)  # schema check + publish
+        self.assertEqual(conn.commits, 1)
 
     def test_rolls_back_on_error(self):
         class Boom(FakeConn):
