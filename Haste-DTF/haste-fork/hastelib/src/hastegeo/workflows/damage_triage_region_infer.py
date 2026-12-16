@@ -40,6 +40,7 @@ from hastegeo.core.utils.crop_service import _reproject_geometry
 from hastegeo.core.utils.dtf_preprocess import PREPROCESSING_VERSION, resolve_normalization
 from hastegeo.core.utils.logs import Logger as HasteLogger
 from hastegeo.workflows.damage_triage_infer import (
+    DTF_CATEGORIES,
     DTF_IM_SIZE,
     _find_local_checkpoint,
     build_dtf_model,
@@ -138,6 +139,27 @@ def parse_geometry(geom_val: Any):
             return shape(json.loads(geom_val))
         return wkt_loads(geom_val)
     raise ValueError(f"Unrecognized geometry format: {type(geom_val)}")
+
+
+class ModelOutputError(RuntimeError):
+    """The model returned probabilities that cannot be valid evidence."""
+
+
+def _check_model_output(probs: np.ndarray, n_items: int) -> None:
+    """Fail loudly on a wrong-shaped or non-finite model output.
+
+    A mask-pooling checkpoint with the wrong head returns another number of
+    classes; its argmax would be written as evidence with a class outside the
+    DTF categories (and dropped later at aggregation).
+    """
+    expected = (n_items, len(DTF_CATEGORIES))
+    if probs.shape != expected:
+        raise ModelOutputError(
+            f"model output shape {probs.shape}, expected {expected}: "
+            "wrong head or class count for this checkpoint"
+        )
+    if not np.isfinite(probs).all():
+        raise ModelOutputError("model output contains NaN or infinite values")
 
 
 def run_batch_inference(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -322,9 +344,8 @@ def run_batch_inference(config: Dict[str, Any]) -> Dict[str, Any]:
                     continue
                 items.append(box)
             else:
-                full = np.zeros((DTF_IM_SIZE, DTF_IM_SIZE), dtype=np.float32)
-                full[r0 : r0 + win_mask.shape[0], c0 : c0 + win_mask.shape[1]] = win_mask
-                items.append(full)
+                # Kept compact; score_window builds the full masks per chunk.
+                items.append((r0, c0, win_mask.astype(np.float32)))
             bldg_meta.append({
                 "building_id": b_id,
                 "coverage_fraction": cov_frac,
@@ -388,12 +409,13 @@ def run_batch_inference(config: Dict[str, Any]) -> Dict[str, Any]:
                             model=model,
                             use_gated=use_gated,
                             tile=tile,
-                            masks=np.stack(items, axis=0),
+                            masks=items,
                             device=device,
                             normalization=normalization,
                             masks_per_forward=masks_per_forward,
                         )
 
+                    _check_model_output(probs, len(bldg_meta))
                     classes = probs.argmax(axis=1)
                     confs = probs.max(axis=1)
 
@@ -415,6 +437,12 @@ def run_batch_inference(config: Dict[str, Any]) -> Dict[str, Any]:
                     u_summary["buildings_scored"] = len(bldg_meta)
                     completed_units += 1
 
+                except ModelOutputError:
+                    # The model, not this unit, is broken: every unit would
+                    # fail the same way. Fail the whole task so the batch is
+                    # retried and then failed with this error, instead of
+                    # finishing "completed" with no usable evidence.
+                    raise
                 except Exception as exc:
                     logger.error("Error processing unit %s: %s", unit_id, exc, exc_info=True)
                     u_summary["status"] = "failed"

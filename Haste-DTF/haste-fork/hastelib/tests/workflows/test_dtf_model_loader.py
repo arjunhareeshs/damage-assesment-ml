@@ -207,6 +207,69 @@ class TestSelfTest(unittest.TestCase):
                 selftest_model(_Probe(out), torch.device("cpu"))
 
 
+class _MaskProbe(torch.nn.Module):
+    """Mask-pooling stand-in: forward(tile, [masks]) -> (_, [(1, K) logits])."""
+
+    use_gated_head = False
+
+    def __init__(self, classes):
+        super().__init__()
+        self.classes = classes
+        self.p = torch.nn.Parameter(torch.zeros(1))
+
+    def forward(self, tile, masks):
+        n = masks[0].shape[0]
+        return None, [[torch.zeros(n, self.classes)]]
+
+
+class TestMaskModeSelfTest(unittest.TestCase):
+    def test_valid_mask_model_passes(self):
+        selftest_model(_MaskProbe(5), torch.device("cpu"))
+
+    def test_wrong_head_fails_at_startup(self):
+        with self.assertRaises(RuntimeError):
+            selftest_model(_MaskProbe(3), torch.device("cpu"))
+
+
+class _Echo(torch.nn.Module):
+    """Logits equal each mask's area; records the mask chunks it was given.
+
+    Module level on purpose: test_embed_buildings.py replaces torch.nn.Module
+    with a plain class during collection, so a subclass defined inside a test
+    body would not be a real module.
+    """
+
+    use_gated_head = False
+
+    def __init__(self):
+        super().__init__()
+        self.p = torch.nn.Parameter(torch.zeros(1))
+        self.seen = []
+
+    def forward(self, t, masks):
+        self.seen.append(masks[0].clone())
+        area = masks[0].sum(dim=(1, 2))
+        return None, [[torch.stack([area] * 5, dim=1)]]
+
+
+class TestScoreWindowFootprints(unittest.TestCase):
+    def test_footprints_match_full_masks_and_chunking(self):
+        tile = np.zeros((3, 64, 64), np.uint8)
+        fps = [(i * 4, i * 5, np.ones((6, 7), np.float32)) for i in range(5)]
+        full = np.zeros((5, 64, 64), np.float32)
+        for i, (r, c, w) in enumerate(fps):
+            full[i, r : r + 6, c : c + 7] = w
+
+        a, b = _Echo(), _Echo()
+        dev = torch.device("cpu")
+        p_fp = infer.score_window(a, False, tile, fps, dev, masks_per_forward=2)
+        p_full = infer.score_window(b, False, tile, full, dev, masks_per_forward=2)
+        np.testing.assert_allclose(p_fp, p_full, atol=1e-6)
+        self.assertEqual([m.shape[0] for m in a.seen], [2, 2, 1])
+        for got, ref in zip(a.seen, b.seen):
+            self.assertTrue(torch.equal(got, ref))
+
+
 class TestResolveDevice(unittest.TestCase):
     def test_explicit_cuda_refuses_cpu_fallback(self):
         with mock.patch.dict(os.environ, {"DTF_DEVICE": "cuda"}), mock.patch(

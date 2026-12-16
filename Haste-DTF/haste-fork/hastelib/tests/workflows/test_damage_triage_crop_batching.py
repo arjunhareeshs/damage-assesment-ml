@@ -295,12 +295,29 @@ class TestRegionRunner(unittest.TestCase):
         masks_seen = []
 
         def fake(**kw):
-            masks_seen.append(kw["masks"].shape)
+            # compact (row_off, col_off, window_mask) footprints, not full masks
+            masks_seen.append(len(kw["masks"]))
+            r0, c0, win = kw["masks"][0]
+            self.assertLess(win.size, 1024 * 1024)
             return np.full((len(kw["masks"]), N_CLASSES), 0.2)
 
         manifest, rows = self.run_region(object(), score_window=fake)
-        self.assertEqual(masks_seen, [(3, 1024, 1024), (1, 1024, 1024)])
+        self.assertEqual(masks_seen, [3, 1])
         self.assertEqual(manifest["evidence_count"], 4)  # tiny (16 px) is kept here
+
+    def test_wrong_class_count_fails_the_task_loudly(self):
+        def bad_head(**kw):
+            return np.full((len(kw["masks"]), 3), 1 / 3)  # 3 classes, not 5
+
+        with self.assertRaises(region.ModelOutputError):
+            self.run_region(object(), score_window=bad_head)
+
+    def test_non_finite_output_fails_the_task_loudly(self):
+        def nan(**kw):
+            return np.full((len(kw["masks"]), N_CLASSES), np.nan)
+
+        with self.assertRaises(region.ModelOutputError):
+            self.run_region(object(), score_window=nan)
 
 
 if __name__ == "__main__":

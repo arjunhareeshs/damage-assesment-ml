@@ -440,16 +440,24 @@ def build_dtf_model(
 
 
 def selftest_model(model, device: torch.device) -> None:
-    """One blank crop through a crop-mode model; fail loudly on a broken load.
+    """One blank input through the model; fail loudly on a broken load.
 
-    Checks the output is ``(1, 5)``, finite, non-negative and sums to 1. Only
-    crop mode: a mask-pooling model needs a full 1024 px tile, too heavy for
-    a startup probe.
+    Checks the output is ``(1, 5)``, finite, non-negative and sums to 1. Crop
+    mode probes with one blank crop; mask mode with one blank full tile and
+    one small mask (a single forward, once at startup), so a mask-pooling
+    checkpoint with a wrong head fails here and not as dropped evidence at
+    aggregation.
     """
     if getattr(model, "crop_mode", False) is not True:
-        return
-    size = model_spec(model).input_size
-    probs = score_crop(model, np.zeros((3, size, size), dtype=np.uint8), device)
+        use_gated = getattr(model, "use_gated_head", None)
+        if use_gated is None:
+            return  # not a real DTF model; nothing to probe
+        tile = np.zeros((3, DTF_IM_SIZE, DTF_IM_SIZE), dtype=np.uint8)
+        footprint = [(0, 0, np.ones((32, 32), dtype=np.float32))]
+        probs = score_window(model, bool(use_gated), tile, footprint, device)
+    else:
+        size = model_spec(model).input_size
+        probs = score_crop(model, np.zeros((3, size, size), dtype=np.uint8), device)
     if probs.shape != (1, len(DTF_CATEGORIES)):
         raise RuntimeError(f"Model self-test: output shape {probs.shape}.")
     if not np.isfinite(probs).all() or (probs < 0).any():
@@ -517,6 +525,16 @@ def read_tile(raster, window: rasterio.windows.Window, tile_size: int) -> np.nda
     return padded
 
 
+def _materialize_masks(masks, start: int, count: int, shape) -> np.ndarray:
+    """``(count, H, W)`` float32 masks for ``masks[start:start+count]``."""
+    if isinstance(masks, np.ndarray):
+        return masks[start : start + count]
+    out = np.zeros((count, *shape), dtype=np.float32)
+    for i, (r0, c0, win_mask) in enumerate(masks[start : start + count]):
+        out[i, r0 : r0 + win_mask.shape[0], c0 : c0 + win_mask.shape[1]] = win_mask
+    return out
+
+
 def score_window(
     model: torch.nn.Module,
     use_gated: bool,
@@ -532,7 +550,12 @@ def score_window(
         model: Evaluated PyTorch DTF model.
         use_gated: True if model uses gated head, False if severity head.
         tile: (3, H, W) numpy array, uint8 [0..255] or float32.
-        masks: (N, H, W) numpy array of binary float masks.
+        masks: either an ``(N, H, W)`` array of binary float masks, or a
+            sequence of ``(row_off, col_off, window_mask)`` footprints whose
+            full-tile masks are built one chunk at a time. The second form
+            keeps host memory at one chunk (a full 1024x1024 float32 mask is
+            4 MB, so 200 buildings would otherwise be ~800 MB, twice over
+            while stacking).
         device: torch.device (CUDA).
         normalization: must be 'imagenet' (kept for config compatibility).
         masks_per_forward: Optional maximum masks per forward pass.
@@ -562,7 +585,9 @@ def score_window(
 
     while idx < len(masks):
         current_chunk_size = min(chunk_size, len(masks) - idx)
-        chunk_masks = masks[idx : idx + current_chunk_size]
+        chunk_masks = _materialize_masks(
+            masks, idx, current_chunk_size, tile.shape[-2:]
+        )
         masks_t = torch.from_numpy(chunk_masks).to(device)
 
         try:

@@ -33,6 +33,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import shutil
 import sys
 import threading
@@ -151,12 +152,30 @@ STEP_INFO = {k: {"key": k, "name": n, "learn": t} for k, n, t in STEPS}
 
 JOBS: dict = {}
 JOBS_LOCK = threading.Lock()
+MAX_JOBS = int(os.environ.get("GEOTEST_MAX_JOBS", "20"))
 app = FastAPI(title="GeoTest")
 
 
 # ---------------------------------------------------------------------------
 # Job bookkeeping
 # ---------------------------------------------------------------------------
+def _evict_old_jobs():
+    """Keep the newest MAX_JOBS jobs; drop older finished ones and their work
+    folders. Call with JOBS_LOCK held. Running jobs are never evicted."""
+    for job_id in list(JOBS):  # insertion order: oldest first
+        if len(JOBS) <= MAX_JOBS:
+            break
+        old = JOBS[job_id]
+        if old.state == "running":
+            continue
+        del JOBS[job_id]
+        try:
+            if old.folder.resolve().parent == WORK.resolve():  # only our own work dirs
+                shutil.rmtree(old.folder, ignore_errors=True)
+        except OSError:
+            pass
+
+
 class Job:
     def __init__(self, job_id: str, folder: Path):
         self.id = job_id
@@ -822,6 +841,7 @@ async def run(
     job = Job(job_id, folder)
     with JOBS_LOCK:
         JOBS[job_id] = job
+        _evict_old_jobs()
     threading.Thread(target=run_job, args=(job, img_files, fp_file, max_shift_m), daemon=True).start()
     return {"id": job_id}
 
